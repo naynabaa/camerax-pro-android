@@ -6497,18 +6497,19 @@ class MainActivity : AppCompatActivity() {
         if (syncWheelValue) {
             val pDef = spec.params[activeEffectParamIdx.coerceIn(0, 3)]
             isUpdatingEffectWheel = true
-            d.effectDialWheel.configure(
-                label = "${spec.label} · ${pDef.fullLabel}",
-                minVal = pDef.min,
-                maxVal = pDef.max,
-                neutralVal = pDef.defaultVal,
-                currentVal = params[activeEffectParamIdx.coerceIn(0, 3)],
-                suffix = pDef.suffix,
-                accentColor = Color.parseColor(pDef.accentHex),
-                targetHint = null,
-                targetLocked = false
-            )
-            isUpdatingEffectWheel = false
+            try {
+                d.effectDialWheel.configureControl(
+                    label = "${spec.label} · ${pDef.fullLabel}",
+                    min = pDef.min,
+                    max = pDef.max,
+                    neutral = pDef.defaultVal,
+                    value = params[activeEffectParamIdx.coerceIn(0, 3)],
+                    suffix = pDef.suffix,
+                    accentColorHex = pDef.accentHex
+                )
+            } finally {
+                isUpdatingEffectWheel = false
+            }
         }
     }
 
@@ -9280,7 +9281,7 @@ class MainActivity : AppCompatActivity() {
                 val atmosNorm = EffectStudioEngine.normalizeParams(activeAtmosEffectId, getEffectParamsArray(activeAtmosEffectId))
                 val beautyNorm = EffectStudioEngine.normalizeParams(activeBeautyEffectId, getEffectParamsArray(activeBeautyEffectId))
                 EffectStudioEngine.renderStackedEffectsOnPhoto(
-                    target = finalBmp,
+                    bitmap = finalBmp,
                     styleId = activeStyleEffectId,
                     styleNorm = styleNorm,
                     atmosId = activeAtmosEffectId,
