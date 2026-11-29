@@ -77,6 +77,20 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
     private var locMainColorOff = -1
     private var locMainUseColorMat = -1
     private var locMainDeSqueeze = -1
+    private var locMainLabTone = -1
+    private var locMainLabColor = -1
+    private var locMainLabFinish = -1
+    private var locMainBaseCurve = -1
+    private var locMainBaseShadow = -1
+    private var locMainBaseMid = -1
+    private var locMainBaseHigh = -1
+    private var locMainBaseFlags = -1
+    private var locMainStyleParams = -1
+    private var locMainAtmosMode = -1
+    private var locMainAtmosParams = -1
+    private var locMainBeautyMode = -1
+    private var locMainBeautyParams = -1
+    private var locMainVideoFlags = -1
 
     private var locBilatHAPos = -1
     private var locBilatHATex = -1
@@ -225,6 +239,64 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
 
     @Volatile
     private var saturationPct: Int = 0
+
+    @Volatile
+    private var labFilterId: String = "normal"
+
+    @Volatile
+    private var labFilterIntensity: Int = 100
+
+    @Volatile
+    private var labBrightness: Int = 0
+
+    @Volatile
+    private var labContrast: Int = 0
+
+    @Volatile
+    private var labSaturation: Int = 100
+
+    @Volatile
+    private var labTemperature: Int = 0
+
+    @Volatile
+    private var labTint: Int = 0
+
+    @Volatile
+    private var labHighlights: Int = 0
+
+    @Volatile
+    private var labShadows: Int = 0
+
+    @Volatile
+    private var labSharpness: Int = 0
+
+    @Volatile
+    private var labFade: Int = 0
+
+    @Volatile
+    private var labVignette: Int = 0
+
+    @Volatile
+    private var labGrain: Int = 0
+
+    @Volatile
+    private var labCompareBypass: Boolean = false
+
+    private val stackedEffectsLock = Any()
+    private val styleParamsNorm = floatArrayOf(0.85f, 0.50f, 0.50f, 0.50f)
+    private val glStyleParamsBuf = FloatArray(4)
+    @Volatile
+    private var atmosModeCode: Int = 0
+    private val atmosParamsNorm = floatArrayOf(0.75f, 0.55f, 0.55f, 0.50f)
+    private val glAtmosParamsBuf = FloatArray(4)
+    @Volatile
+    private var beautyModeCode: Int = 0
+    private val beautyParamsNorm = floatArrayOf(0.58f, 0.45f, 0.45f, 0.50f)
+    private val glBeautyParamsBuf = FloatArray(4)
+    @Volatile
+    private var isVideoModeActive: Boolean = false
+    @Volatile
+    private var thermalEffectScale: Float = 1.0f
 
     @Volatile
     private var nightBoost: Boolean = false
@@ -410,6 +482,73 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
         saturationPct = saturation
     }
 
+    /**
+     * Updates the full 12-control Pro Filter Lab parameters in real time for 60fps viewfinder & MP4 video.
+     */
+    fun setFilterLabParams(
+        baseFilterId: String,
+        filterIntensity: Int,
+        brightness: Int,
+        contrast: Int,
+        saturation: Int,
+        temperature: Int,
+        tint: Int,
+        highlights: Int,
+        shadows: Int,
+        sharpness: Int,
+        fade: Int,
+        vignette: Int,
+        grain: Int
+    ) {
+        labFilterId = baseFilterId
+        labFilterIntensity = filterIntensity.coerceIn(0, 100)
+        labBrightness = brightness.coerceIn(-100, 100)
+        labContrast = contrast.coerceIn(-100, 100)
+        labSaturation = saturation.coerceIn(0, 200)
+        labTemperature = temperature.coerceIn(-100, 100)
+        labTint = tint.coerceIn(-100, 100)
+        labHighlights = highlights.coerceIn(-100, 100)
+        labShadows = shadows.coerceIn(-100, 100)
+        labSharpness = sharpness.coerceIn(0, 100)
+        labFade = fade.coerceIn(0, 100)
+        labVignette = vignette.coerceIn(0, 100)
+        labGrain = grain.coerceIn(0, 100)
+    }
+
+    fun setFilterCompareBypass(bypass: Boolean) {
+        labCompareBypass = bypass
+    }
+
+    /**
+     * Uploads the 3-slot Creative Effects stack (Slot 1 STYLE + Slot 2 ATMOS + Slot 3 FACE)
+     * with normalized [0..1] 4-control dial parameters for locked 60fps viewfinder & MP4 video.
+     */
+    fun setStackedEffects(
+        styleId: String,
+        styleNorm: FloatArray,
+        atmosCode: Int,
+        atmosNorm: FloatArray,
+        beautyCode: Int,
+        beautyNorm: FloatArray
+    ) {
+        activeEffectId = styleId
+        activeEffectIntensity = if (styleNorm.isNotEmpty()) styleNorm[0].coerceIn(0f, 1f) else 0.85f
+        synchronized(stackedEffectsLock) {
+            for (i in 0..3) {
+                styleParamsNorm[i] = styleNorm.getOrElse(i) { 0.5f }.coerceIn(0f, 1f)
+                atmosParamsNorm[i] = atmosNorm.getOrElse(i) { 0.5f }.coerceIn(0f, 1f)
+                beautyParamsNorm[i] = beautyNorm.getOrElse(i) { 0.5f }.coerceIn(0f, 1f)
+            }
+            atmosModeCode = atmosCode.coerceIn(0, 10)
+            beautyModeCode = beautyCode.coerceIn(0, 4)
+        }
+    }
+
+    fun setVideoThermalFlags(isVideo: Boolean, thermalScale: Float) {
+        isVideoModeActive = isVideo
+        thermalEffectScale = thermalScale.coerceIn(0.35f, 1.0f)
+    }
+
     fun setNightBoost(enabled: Boolean) {
         nightBoost = enabled
     }
@@ -478,6 +617,20 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
         locMainColorOff = GLES20.glGetUniformLocation(glProgram, "uColorOff")
         locMainUseColorMat = GLES20.glGetUniformLocation(glProgram, "uUseColorMat")
         locMainDeSqueeze = GLES20.glGetUniformLocation(glProgram, "uDeSqueeze")
+        locMainLabTone = GLES20.glGetUniformLocation(glProgram, "uLabTone")
+        locMainLabColor = GLES20.glGetUniformLocation(glProgram, "uLabColor")
+        locMainLabFinish = GLES20.glGetUniformLocation(glProgram, "uLabFinish")
+        locMainBaseCurve = GLES20.glGetUniformLocation(glProgram, "uBaseCurve")
+        locMainBaseShadow = GLES20.glGetUniformLocation(glProgram, "uBaseShadow")
+        locMainBaseMid = GLES20.glGetUniformLocation(glProgram, "uBaseMid")
+        locMainBaseHigh = GLES20.glGetUniformLocation(glProgram, "uBaseHigh")
+        locMainBaseFlags = GLES20.glGetUniformLocation(glProgram, "uBaseFlags")
+        locMainStyleParams = GLES20.glGetUniformLocation(glProgram, "uStyleParams")
+        locMainAtmosMode = GLES20.glGetUniformLocation(glProgram, "uAtmosMode")
+        locMainAtmosParams = GLES20.glGetUniformLocation(glProgram, "uAtmosParams")
+        locMainBeautyMode = GLES20.glGetUniformLocation(glProgram, "uBeautyMode")
+        locMainBeautyParams = GLES20.glGetUniformLocation(glProgram, "uBeautyParams")
+        locMainVideoFlags = GLES20.glGetUniformLocation(glProgram, "uVideoFlags")
 
         progOesBilatH = createProgram(VERTEX_SHADER, OES_BILAT_H_FRAGMENT_SHADER)
         locBilatHAPos = GLES20.glGetAttribLocation(progOesBilatH, "aPosition")
@@ -695,15 +848,30 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
             val briVal = brightnessPct / 100f * 0.45f
             val conVal = if (contrastPct >= 0) 1f + contrastPct / 100f else 1f + contrastPct / 200f
             val satVal = (1f + saturationPct / 100f).coerceIn(0f, 2.5f)
+            var atmosNow = 0
+            var beautyNow = 0
+            synchronized(stackedEffectsLock) {
+                System.arraycopy(styleParamsNorm, 0, glStyleParamsBuf, 0, 4)
+                System.arraycopy(atmosParamsNorm, 0, glAtmosParamsBuf, 0, 4)
+                System.arraycopy(beautyParamsNorm, 0, glBeautyParamsBuf, 0, 4)
+                atmosNow = atmosModeCode
+                beautyNow = beautyModeCode
+            }
+
             val effectZoom = when (activeEffectId) {
-                "macro_focus" -> 1.26f
+                "macro_focus" -> 1.14f + glStyleParamsBuf[0] * 0.18f
                 "action_stabilization" -> 1.15f
                 "hyperlapse" -> 1.10f
-                "dolly_zoom" -> 1.0f + ((Math.sin(uTimeSec * 2.2) + 1.0) * 0.5).toFloat() * 0.34f
+                "dolly_zoom" -> {
+                    val pace = 1.0 + glStyleParamsBuf[1] * 2.8
+                    val depth = 0.10f + glStyleParamsBuf[0] * 0.32f
+                    1.0f + ((Math.sin(uTimeSec * pace) + 1.0) * 0.5).toFloat() * depth
+                }
                 else -> 1.0f
             }
 
-            val isMultiPassComic = (filterCode == 7 || effectCode in 1..6)
+            val isMultiPassComic = (filterCode == 7 || effectCode == 2 || effectCode == 4 || effectCode == 5 || effectCode == 6) &&
+                atmosNow == 0 && beautyNow == 0 && !labCompareBypass
 
             synchronized(overlayLock) {
                 if (overlayBitmapDirty) {
@@ -926,6 +1094,98 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
                         }
                     }
 
+                    // Upload 12-control Pro Filter Lab uniforms + shared Base Film Stock Profile (1:1 parity with Photo capture)
+                    val baseProfile = ProGpuPhotoRenderer.resolveSharedFilmProfile(labFilterId)
+                    val baseIntNorm = labFilterIntensity / 100f
+                    val labBriNorm = labBrightness / 220f
+                    val labConNorm = if (labContrast >= 0) 1f + labContrast / 125f else 1f + labContrast / 185f
+                    val labSatNorm = labSaturation / 100f
+                    val labTempNorm = labTemperature / 100f
+                    val labTintNorm = labTint / 100f
+                    val labHighNorm = labHighlights / 100f
+                    val labShadNorm = labShadows / 100f
+                    val labSharpNorm = labSharpness / 100f
+                    val labFadeNorm = (labFade / 100f) * 0.16f
+                    val labVigNorm = ((labVignette / 100f) * 0.82f + baseProfile.vignetteBoost * baseIntNorm).coerceIn(0f, 0.92f)
+                    val labGrainNorm = ((labGrain / 100f) * 0.28f + baseProfile.grainBoost * baseIntNorm).coerceIn(0f, 0.45f)
+
+                    if (locMainLabTone >= 0) {
+                        GLES20.glUniform4f(locMainLabTone, baseIntNorm, labConNorm, labHighNorm, labShadNorm)
+                    }
+                    if (locMainLabColor >= 0) {
+                        GLES20.glUniform4f(locMainLabColor, labSatNorm, labTempNorm, labTintNorm, labFadeNorm)
+                    }
+                    if (locMainLabFinish >= 0) {
+                        GLES20.glUniform4f(locMainLabFinish, labSharpNorm, labVigNorm, labGrainNorm, labBriNorm)
+                    }
+                    if (locMainBaseCurve >= 0) {
+                        GLES20.glUniform4f(
+                            locMainBaseCurve,
+                            baseProfile.toeLift,
+                            baseProfile.sContrast,
+                            baseProfile.shoulderSoft,
+                            if (baseProfile.isMono) 0f else baseProfile.saturation
+                        )
+                    }
+                    if (locMainBaseShadow >= 0) {
+                        GLES20.glUniform3f(locMainBaseShadow, baseProfile.shadowR, baseProfile.shadowG, baseProfile.shadowB)
+                    }
+                    if (locMainBaseMid >= 0) {
+                        GLES20.glUniform3f(locMainBaseMid, baseProfile.midR, baseProfile.midG, baseProfile.midB)
+                    }
+                    if (locMainBaseHigh >= 0) {
+                        GLES20.glUniform3f(locMainBaseHigh, baseProfile.highR, baseProfile.highG, baseProfile.highB)
+                    }
+                    if (locMainBaseFlags >= 0) {
+                        GLES20.glUniform4f(
+                            locMainBaseFlags,
+                            if (baseProfile.isMono) 1f else 0f,
+                            baseProfile.skinProtect,
+                            if (baseProfile.id != 0) 1f else 0f,
+                            if (labCompareBypass) 1f else 0f
+                        )
+                    }
+                    if (locMainStyleParams >= 0) {
+                        GLES20.glUniform4f(
+                            locMainStyleParams,
+                            glStyleParamsBuf[0],
+                            glStyleParamsBuf[1],
+                            glStyleParamsBuf[2],
+                            glStyleParamsBuf[3]
+                        )
+                    }
+                    if (locMainAtmosMode >= 0) {
+                        GLES20.glUniform1i(locMainAtmosMode, atmosNow)
+                    }
+                    if (locMainAtmosParams >= 0) {
+                        GLES20.glUniform4f(
+                            locMainAtmosParams,
+                            glAtmosParamsBuf[0],
+                            glAtmosParamsBuf[1],
+                            glAtmosParamsBuf[2],
+                            glAtmosParamsBuf[3]
+                        )
+                    }
+                    if (locMainBeautyMode >= 0) {
+                        GLES20.glUniform1i(locMainBeautyMode, beautyNow)
+                    }
+                    if (locMainBeautyParams >= 0) {
+                        GLES20.glUniform4f(
+                            locMainBeautyParams,
+                            glBeautyParamsBuf[0],
+                            glBeautyParamsBuf[1],
+                            glBeautyParamsBuf[2],
+                            glBeautyParamsBuf[3]
+                        )
+                    }
+                    if (locMainVideoFlags >= 0) {
+                        GLES20.glUniform2f(
+                            locMainVideoFlags,
+                            if (isVideoModeActive || isVideoCaptureTarget) 1f else 0f,
+                            thermalEffectScale
+                        )
+                    }
+
                     GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
                 }
 
@@ -1088,6 +1348,7 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
         "star_trails" -> 35
         "panorama" -> 36
         "stop_motion" -> 37
+        "instant_leak" -> 38
         else -> 0
     }
 
@@ -1435,9 +1696,33 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
             uniform vec3 uColorOff;
             uniform float uUseColorMat;
             uniform float uDeSqueeze;
+            uniform vec4 uLabTone;      // filterIntensity(0..1), userCon, highlights(-1..1), shadows(-1..1)
+            uniform vec4 uLabColor;     // userSat(0..2), temperature(-1..1), tint(-1..1), fade(0..0.16)
+            uniform vec4 uLabFinish;    // sharpness(0..1), vignette(0..0.92), grain(0..0.45), brightness(-0.45..0.45)
+            uniform vec4 uBaseCurve;    // base toeLift, sContrast, shoulderSoft, baseSat
+            uniform vec3 uBaseShadow;
+            uniform vec3 uBaseMid;
+            uniform vec3 uBaseHigh;
+            uniform vec4 uBaseFlags;    // isMono, skinProtect, hasBaseProfile, compareBypass
+            uniform vec4 uStyleParams;  // Slot 1 STYLE p0..p3 normalized 0..1
+            uniform int uAtmosMode;     // Slot 2 ATMOS: 1..5 Lights, 6..10 Nature
+            uniform vec4 uAtmosParams;  // Slot 2 ATMOS p0..p3 normalized 0..1
+            uniform int uBeautyMode;    // Slot 3 FACE: 1..4 Beauty
+            uniform vec4 uBeautyParams; // Slot 3 FACE p0..p3 normalized 0..1
+            uniform vec2 uVideoFlags;   // x: isVideo (animated grain/weather), y: thermalScale (0.35..1.0)
 
             float luma(vec3 c) {
                 return dot(c, vec3(0.299, 0.587, 0.114));
+            }
+
+            vec3 filmCurve(vec3 x, float toe, float con, float shoulder) {
+                vec3 c = clamp(x, 0.0, 1.0);
+                vec3 centered = c - 0.48;
+                float damp = max(0.0, con - 1.0) * 0.55;
+                vec3 s = clamp(0.48 + centered * con / (1.0 + abs(centered) * damp), 0.0, 1.0);
+                vec3 softHi = s / (1.0 + shoulder * max(vec3(0.0), s - 0.55));
+                softHi = softHi * (1.0 + shoulder * 0.45);
+                return clamp(toe + softHi * (1.0 - toe), 0.0, 1.0);
             }
 
             vec3 biTap(vec2 uv, vec2 off, vec3 center, float spatialW, inout float wSum) {
@@ -1551,34 +1836,102 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
                 return (m0 * w0 + m1 * w1 + m2 * w2 + m3 * w3) / max(w0 + w1 + w2 + w3, 0.001);
             }
 
-            vec3 applyColorGrade(vec3 c) {
-                vec3 outC = c;
-                if (uUseColorMat > 0.5) {
-                    outC = clamp(uColorMat * c + uColorOff, 0.0, 1.0);
-                    // Filmic highlight shoulder roll-off keeps bright skies & skin highlights creamy on live viewfinder
-                    vec3 centered = outC - 0.48;
-                    outC = clamp(0.48 + centered * 1.04 / (1.0 + abs(centered) * 0.14), 0.0, 1.0);
-                    return outC;
+            vec3 applyColorGrade(vec3 c, vec2 uv) {
+                // Instant Hold-to-Compare Before/After bypass
+                if (uBaseFlags.w > 0.5) {
+                    return c;
                 }
-                if (uFilterMode == 1) {
-                    float g = dot(c, vec3(0.36, 0.54, 0.10));
-                    return vec3(clamp((g - 0.5) * 1.30 + 0.5, 0.0, 1.0));
-                } else if (uFilterMode == 2) {
-                    float g = luma(c);
-                    return mix(c, vec3(g * 1.08 + 0.05, g * 0.94 + 0.02, g * 0.72), 0.72);
-                } else if (uFilterMode == 3) {
-                    return vec3(c.r * 1.16, c.g * 1.02, c.b * 0.90 + 0.05);
-                } else if (uFilterMode == 4) {
-                    return vec3(c.r * 1.24, c.g * 0.92, c.b * 1.32);
-                } else if (uFilterMode == 5) {
-                    return (c - 0.5) * 1.22 + 0.5;
-                } else if (uFilterMode == 6) {
-                    return c * 0.72 + 0.12;
-                } else if (uFilterMode == 8) {
-                    float gM = luma(c);
-                    return vec3(gM * 0.25, clamp(gM * 1.38 + 0.05, 0.0, 1.0), gM * 0.35);
-                } else if (uFilterMode == 9) {
-                    return vec3(c.r * 0.88, c.g * 1.04, c.b * 1.28 + 0.04);
+                vec3 outC = c;
+
+                // 1. Edge-Aware Micro-Sharpness (gated so 0 = zero extra texture taps -> locked 60fps)
+                if (uLabFinish.x > 0.005) {
+                    vec2 ts = uTexelSize * 1.15;
+                    vec3 sN = texture2D(sTexture, clamp(uv + vec2(0.0, -ts.y), 0.0, 1.0)).rgb;
+                    vec3 sS = texture2D(sTexture, clamp(uv + vec2(0.0,  ts.y), 0.0, 1.0)).rgb;
+                    vec3 sW = texture2D(sTexture, clamp(uv + vec2(-ts.x, 0.0), 0.0, 1.0)).rgb;
+                    vec3 sE = texture2D(sTexture, clamp(uv + vec2( ts.x, 0.0), 0.0, 1.0)).rgb;
+                    vec3 blur4 = (sN + sS + sW + sE) * 0.25;
+                    vec3 det = outC - blur4;
+                    float noiseGate = smoothstep(0.012, 0.065, length(det));
+                    outC = clamp(outC + det * (uLabFinish.x * 1.15 * noiseGate), 0.0, 1.0);
+                }
+
+                // 2. Perceptual Temperature & Tint White-Balance (luminance-preserving)
+                float temp = uLabColor.y;
+                float tint = uLabColor.z;
+                if (abs(temp) > 0.002 || abs(tint) > 0.002) {
+                    float preL = luma(outC);
+                    vec3 wb = vec3(
+                        outC.r * (1.0 + temp * 0.24 + tint * 0.12),
+                        outC.g * (1.0 + temp * 0.03 - tint * 0.18),
+                        outC.b * (1.0 - temp * 0.26 + tint * 0.12)
+                    );
+                    float postL = max(luma(wb), 0.001);
+                    outC = clamp(mix(wb, wb * (preL / postL), 0.45), 0.0, 1.0);
+                }
+
+                // 3. Luminance-Masked Highlights & Shadows Recovery/Lift
+                float hiAdj = uLabTone.z;
+                float shAdj = uLabTone.w;
+                if (abs(hiAdj) > 0.002 || abs(shAdj) > 0.002) {
+                    float curL = luma(outC);
+                    float hiMask = smoothstep(0.45, 0.96, curL);
+                    float shMask = 1.0 - smoothstep(0.04, 0.56, curL);
+                    float hiShift = hiAdj * 0.28 * hiMask * hiMask;
+                    float shShift = shAdj * 0.30 * shMask * shMask;
+                    float targetL = clamp(curL + hiShift + shShift, 0.0, 1.0);
+                    float ratio = (curL > 0.004) ? (targetL / curL) : 1.0;
+                    outC = clamp(mix(outC + vec3(hiShift + shShift), outC * ratio, 0.65), 0.0, 1.0);
+                }
+
+                // Skin-tone protection mask
+                float skinL = luma(outC);
+                float skinScore = smoothstep(0.02, 0.20, outC.r - outC.b) *
+                                  smoothstep(-0.02, 0.14, outC.r - outC.g) *
+                                  smoothstep(0.14, 0.35, skinL) *
+                                  (1.0 - smoothstep(0.76, 0.94, skinL));
+                float skinKeep = skinScore * uBaseFlags.y;
+
+                // 4. Base Filter Profile (Filmic Curve + 3-Way Split Toning + Panchromatic B&W) blended by Filter Intensity
+                float fInt = clamp(uLabTone.x, 0.0, 1.0);
+                if (fInt > 0.002) {
+                    if (uBaseFlags.z > 0.5) {
+                        vec3 graded = filmCurve(outC, uBaseCurve.x, uBaseCurve.y, uBaseCurve.z);
+                        float l = luma(graded);
+                        float wShadow = pow(clamp(1.0 - l * 1.45, 0.0, 1.0), 1.6);
+                        float wHigh = pow(clamp((l - 0.35) * 1.54, 0.0, 1.0), 1.5);
+                        float wMid = clamp(1.0 - wShadow - wHigh, 0.0, 1.0);
+                        vec3 splitShift = uBaseShadow * wShadow * (1.0 - skinKeep * 0.65)
+                                        + uBaseMid * wMid * (1.0 - skinKeep * 0.35)
+                                        + uBaseHigh * wHigh * (1.0 - skinKeep * 0.45);
+                        graded = clamp(graded + splitShift, 0.0, 1.0);
+                        if (uBaseFlags.x > 0.5) {
+                            float bw = dot(graded, vec3(0.36, 0.54, 0.10));
+                            graded = clamp(vec3(bw) + splitShift * 0.6, 0.0, 1.0);
+                        } else {
+                            float lg = luma(graded);
+                            float baseSat = mix(uBaseCurve.w, min(uBaseCurve.w, 1.14), skinKeep * 0.55);
+                            graded = clamp(mix(vec3(lg), graded, baseSat), 0.0, 1.0);
+                        }
+                        outC = mix(outC, graded, fInt);
+                    } else if (uUseColorMat > 0.5) {
+                        vec3 graded = clamp(uColorMat * outC + uColorOff, 0.0, 1.0);
+                        graded = filmCurve(graded, 0.0, 1.04, 0.14);
+                        outC = mix(outC, graded, fInt);
+                    }
+                }
+
+                // 5. User Brightness (-100..+100), Filmic S-Curve Contrast (-100..+100), Skin-Protected Saturation (0..200), Matte Fade (0..100)
+                outC = clamp(outC + vec3(uLabFinish.w), 0.0, 1.0);
+                if (abs(uLabTone.y - 1.0) > 0.002 || uLabColor.w > 0.001) {
+                    outC = filmCurve(outC, uLabColor.w, uLabTone.y, 0.12);
+                }
+                if (abs(uLabColor.x - 1.0) > 0.002) {
+                    float lg2 = luma(outC);
+                    float effUserSat = (uLabColor.x > 1.0)
+                        ? mix(uLabColor.x, 1.0 + (uLabColor.x - 1.0) * 0.45, skinKeep * 0.72)
+                        : uLabColor.x;
+                    outC = clamp(mix(vec3(lg2), outC, effUserSat), 0.0, 1.0);
                 }
                 return outC;
             }
@@ -1607,7 +1960,7 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
                     color = pow(max(color, vec3(0.001)), vec3(0.62)) + vec3(0.03);
                 }
 
-                color = applyColorGrade(color);
+                color = applyColorGrade(color, uv);
 
                 vec3 baseEffectColor = color;
                 if (uEffectMode == 17) {
@@ -1615,7 +1968,7 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
                     if (uNightBoost > 0.5) {
                         baseEffectColor = pow(max(baseEffectColor, vec3(0.001)), vec3(0.62)) + vec3(0.03);
                     }
-                    baseEffectColor = applyColorGrade(baseEffectColor);
+                    baseEffectColor = applyColorGrade(baseEffectColor, clamp(vTexCoord, 0.0, 1.0));
                 }
 
                 // Lazy-gate expensive 13-tap bilateral & 13-tap XDoG edge sampling so normal camera & lightweight effects stay 60fps
@@ -1630,16 +1983,19 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
                     lum = luma(smoothed);
                 }
 
+                if (uBaseFlags.w < 0.5 && uEffectMode > 0) {
                 if (uEffectMode == 1) {
-                    float bandL = toonCelBand(lum, 4.0);
+                    float celBands = 2.5 + uStyleParams.y * 4.5;
+                    float bandL = toonCelBand(lum, celBands);
                     float skinMask = smoothstep(0.03, 0.18, smoothed.r - smoothed.b) * smoothstep(-0.02, 0.14, smoothed.r - smoothed.g);
-                    float satBoost = mix(1.42, 1.16, skinMask);
+                    float satBoost = mix(1.0 + uStyleParams.w * 0.72, 1.0 + uStyleParams.w * 0.30, skinMask);
                     vec3 vib = mix(vec3(bandL), smoothed * (bandL / max(lum, 0.025)), satBoost);
                     float shadowT = 1.0 - smoothstep(0.18, 0.44, bandL);
                     float highT = smoothstep(0.76, 0.92, bandL);
                     vib += vec3(-0.032 * shadowT, -0.010 * shadowT, 0.055 * shadowT);
                     vib += vec3(0.052 * highT, 0.040 * highT, 0.015 * highT);
-                    float ink = smoothstep(0.18, 0.34, edge);
+                    float inkTh = mix(0.32, 0.12, uStyleParams.z);
+                    float ink = smoothstep(inkTh, inkTh + 0.16, edge) * clamp(0.45 + uStyleParams.z * 0.65, 0.0, 1.0);
                     color = mix(clamp(vib, 0.0, 1.0), vec3(0.032, 0.036, 0.068), ink);
                 } else if (uEffectMode == 2) {
                     float ink = smoothstep(0.16, 0.31, edge);
@@ -1649,11 +2005,22 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
                     baseG = mix(baseG, 0.03, shadow);
                     color = vec3(mix(baseG, 0.02, ink));
                 } else if (uEffectMode == 3) {
-                    float st = halftone45(uv, lum, 180.0);
-                    float ink = smoothstep(0.15, 0.30, edge);
+                    float htPitch = mix(220.0, 105.0, uStyleParams.y);
+                    float st = halftone45(uv, lum, htPitch);
+                    float inkTh = mix(0.26, 0.11, uStyleParams.z);
+                    float ink = smoothstep(inkTh, inkTh + 0.15, edge);
                     float paper = lum > 0.65 ? 0.985 : (lum < 0.22 ? 0.04 : st);
                     float finalVal = mix(paper, 0.03, ink);
-                    color = vec3(finalVal * 0.99, finalVal * 0.98, finalVal * 0.96);
+                    vec3 mangaCol = vec3(finalVal * 0.99, finalVal * 0.98, finalVal * 0.96);
+                    float chroma = max(max(smoothed.r, smoothed.g), smoothed.b) - min(min(smoothed.r, smoothed.g), smoothed.b);
+                    vec3 basePop = lum > 0.75 ? vec3(0.99, 0.95, 0.44)
+                                 : (lum < 0.23 ? vec3(0.06, 0.09, 0.25)
+                                 : (chroma < 0.10 ? vec3(0.22, 0.74, 0.97)
+                                 : (smoothed.r >= smoothed.g && smoothed.r >= smoothed.b
+                                     ? (smoothed.r > smoothed.g + 0.14 ? vec3(0.94, 0.14, 0.24) : vec3(0.99, 0.73, 0.55))
+                                     : (smoothed.b >= smoothed.r && smoothed.b >= smoothed.g ? vec3(0.14, 0.39, 0.92) : vec3(0.06, 0.72, 0.51)))));
+                    vec3 popCol = mix(mix(basePop * 0.74, basePop, st), vec3(0.03, 0.03, 0.05), ink);
+                    color = mix(mangaCol, popCol, clamp(uStyleParams.w, 0.0, 1.0));
                 } else if (uEffectMode == 4) {
                     float chroma = max(max(smoothed.r, smoothed.g), smoothed.b) - min(min(smoothed.r, smoothed.g), smoothed.b);
                     vec3 basePop = lum > 0.75 ? vec3(0.99, 0.95, 0.44)
@@ -1689,25 +2056,30 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
                     vec3 clay = mix(vec3(lum), smoothed, 1.24) * (0.66 + 0.50 * diff) + vec3(spec + rim);
                     color = clamp(clay, 0.0, 1.0);
                 } else if (uEffectMode == 8) {
-                    vec3 kuw = mix(kuwaharaOil(uv, 2.2), smoothed, 0.32);
+                    float brushSpread = 1.2 + uStyleParams.y * 2.2;
+                    vec3 kuw = mix(kuwaharaOil(uv, brushSpread), smoothed, 0.30);
                     float sLum = luma(kuw);
-                    vec2 gOff = uTexelSize * 2.8;
+                    vec2 gOff = uTexelSize * (1.8 + uStyleParams.y * 1.8);
                     float dxL = luma(texture2D(sTexture, clamp(uv + vec2(gOff.x, 0.0), 0.0, 1.0)).rgb) - luma(texture2D(sTexture, clamp(uv - vec2(gOff.x, 0.0), 0.0, 1.0)).rgb);
                     float dyL = luma(texture2D(sTexture, clamp(uv + vec2(0.0, gOff.y), 0.0, 1.0)).rgb) - luma(texture2D(sTexture, clamp(uv - vec2(0.0, gOff.y), 0.0, 1.0)).rgb);
-                    float bristle = sin((uv.x * 240.0 + uv.y * 210.0) + sin((uv.x - uv.y) * 52.0) * 1.8) * 0.016;
-                    float relief = clamp((-dxL * 0.45 - dyL * 0.55) * 0.18 + bristle, -0.05, 0.075);
-                    vec3 oil = mix(vec3(sLum), kuw, 1.32) + vec3(relief + 0.012, relief + 0.004, relief - 0.014);
-                    color = clamp(oil, 0.0, 1.0);
+                    float bristle = sin((uv.x * 240.0 + uv.y * 210.0) + sin((uv.x - uv.y) * 52.0) * 1.8) * (0.008 + uStyleParams.z * 0.020);
+                    float relief = clamp((-dxL * 0.45 - dyL * 0.55) * (0.10 + uStyleParams.z * 0.18) + bristle, -0.06, 0.085);
+                    vec3 oilCol = clamp(mix(vec3(sLum), kuw, 1.32) + vec3(relief + 0.012, relief + 0.004, relief - 0.014), 0.0, 1.0);
+                    float bleach = smoothstep(0.72, 0.96, sLum) * 0.62;
+                    vec3 waterCol = clamp(mix(mix(vec3(sLum), kuw, 1.44) + vec3(0.045), vec3(0.985, 0.975, 0.945), bleach) + vec3(bristle * 0.45), 0.0, 1.0);
+                    color = mix(oilCol, waterCol, clamp(uStyleParams.w, 0.0, 1.0));
                 } else if (uEffectMode == 9) {
                     float h1 = 0.5 + 0.5 * sin((uv.x + uv.y) * 520.0);
                     float h2 = 0.5 + 0.5 * sin((uv.x - uv.y) * 520.0);
                     float midShade = (1.0 - smoothstep(0.28, 0.62, lum)) * (0.28 + 0.42 * h1);
                     float deepShade = (1.0 - smoothstep(0.09, 0.32, lum)) * (0.42 + 0.46 * h2);
-                    float inkEdge = smoothstep(0.16, 0.36, edge) * 0.94;
-                    float shade = max(inkEdge, max(midShade, deepShade));
-                    float paper = 0.96 - (1.0 - lum) * 0.07;
-                    float val = mix(paper, 0.085, shade);
-                    color = clamp(vec3(val * 1.01, val * 0.99, val * 0.95), 0.05, 0.98);
+                    float edgeGain = 0.65 + uStyleParams.y * 0.55;
+                    float inkEdge = smoothstep(0.15, 0.34, edge) * clamp(edgeGain, 0.0, 1.0);
+                    float shade = max(inkEdge, max(midShade, deepShade) * (1.0 - uStyleParams.w * 0.55));
+                    float grain = (paperHash(uv * 320.0) - 0.5) * (0.04 + uStyleParams.z * 0.08);
+                    float paper = 0.965 - (1.0 - lum) * 0.06 + grain;
+                    float val = mix(paper, 0.06, shade);
+                    color = clamp(vec3(val * 1.01, val * 0.99, val * 0.95), 0.04, 0.98);
                 } else if (uEffectMode == 10) {
                     vec3 wash = mix(kuwaharaOil(uv, 2.0), smoothed, 0.44);
                     float wLum = luma(wash);
@@ -1733,11 +2105,15 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
                     float cLum = pow(clamp(s * 1.04, 0.0, 1.0), 0.88);
                     color = mix(vec3(0.03, 0.125, 0.30), vec3(0.92, 0.965, 1.0), cLum);
                 } else if (uEffectMode == 14) {
-                    float wave = 0.5 + 0.5 * sin(uv.y * 560.0 + sin(uv.x * 36.0) * 2.2);
-                    float burin = smoothstep(lum - 0.14, lum + 0.14, wave);
+                    float freq = 320.0 + uStyleParams.y * 420.0;
+                    float wave = 0.5 + 0.5 * sin(uv.y * freq + sin(uv.x * 36.0) * 2.2);
+                    float conLum = clamp((lum - 0.5) * (0.85 + uStyleParams.z * 0.75) + 0.5, 0.0, 1.0);
+                    float burin = smoothstep(conLum - 0.14, conLum + 0.14, wave);
                     float borderInk = smoothstep(0.18, 0.36, edge);
-                    float ink = lum < 0.14 ? 1.0 : (lum > 0.88 ? borderInk : max(borderInk, burin));
-                    color = mix(vec3(0.965, 0.937, 0.878), vec3(0.06, 0.05, 0.045), ink);
+                    float ink = conLum < 0.14 ? 1.0 : (conLum > 0.88 ? borderInk : max(borderInk, burin));
+                    vec3 woodCol = mix(vec3(0.965, 0.937, 0.878), vec3(0.06, 0.05, 0.045), ink);
+                    vec3 cyanCol = mix(vec3(0.03, 0.125, 0.30), vec3(0.92, 0.965, 1.0), clamp(conLum * 1.04, 0.0, 1.0));
+                    color = mix(woodCol, cyanCol, clamp(uStyleParams.w, 0.0, 1.0));
                 } else if (uEffectMode == 15) {
                     vec3 lithBase = mix(kuwaharaOil(uv, 1.8), smoothed, 0.42);
                     float stL = softCelBand(luma(lithBase), 5.0);
@@ -1760,33 +2136,63 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
                     vec3 neon = mix(vec3(0.05, 0.92, 1.0), vec3(1.0, 0.18, 0.82), clamp(uv.x * 0.65 + uv.y * 0.35, 0.0, 1.0));
                     color = smoothed * 0.14 + vec3(0.02, 0.025, 0.06) + neon * eGlow;
                 } else if (uEffectMode == 20) {
-                    float t = luma(smoothed);
-                    color = t < 0.25 ? mix(vec3(0.03, 0.02, 0.22), vec3(0.45, 0.05, 0.58), t / 0.25)
-                          : (t < 0.52 ? mix(vec3(0.45, 0.05, 0.58), vec3(0.92, 0.18, 0.24), (t - 0.25) / 0.27)
-                          : (t < 0.80 ? mix(vec3(0.92, 0.18, 0.24), vec3(0.99, 0.78, 0.06), (t - 0.52) / 0.28)
-                          : mix(vec3(0.99, 0.78, 0.06), vec3(1.0, 1.0, 0.96), (t - 0.80) / 0.20)));
+                    float t = clamp((luma(smoothed) - 0.5) * (0.75 + uStyleParams.y * 0.85) + 0.5 + (uStyleParams.z - 0.5) * 0.25, 0.0, 1.0);
+                    vec3 irCol = t < 0.25 ? mix(vec3(0.03, 0.02, 0.22), vec3(0.45, 0.05, 0.58), t / 0.25)
+                               : (t < 0.52 ? mix(vec3(0.45, 0.05, 0.58), vec3(0.92, 0.18, 0.24), (t - 0.25) / 0.27)
+                               : (t < 0.80 ? mix(vec3(0.92, 0.18, 0.24), vec3(0.99, 0.78, 0.06), (t - 0.52) / 0.28)
+                               : mix(vec3(0.99, 0.78, 0.06), vec3(1.0, 1.0, 0.96), (t - 0.80) / 0.20)));
+                    vec3 solCol = vec3(
+                        sin(3.1415926 * pow(clamp(smoothed.r, 0.0, 1.0), 0.88)) * 0.96 + 0.02,
+                        sin(3.1415926 * pow(clamp(smoothed.g, 0.0, 1.0), 0.90)) * 0.95 + 0.03,
+                        sin(3.1415926 * pow(clamp(smoothed.b, 0.0, 1.0), 0.92)) * 0.97 + 0.04
+                    );
+                    color = mix(irCol, solCol, clamp(uStyleParams.w, 0.0, 1.0));
                 } else if (uEffectMode == 21) {
-                    float rC = texture2D(sTexture, clamp(uv + vec2(-0.008, 0.0), 0.0, 1.0)).r;
-                    float bC = texture2D(sTexture, clamp(uv + vec2( 0.008, 0.0), 0.0, 1.0)).b;
-                    float band = step(0.985, sin(uv.y * 12.0 + uTime * 4.0)) * 0.16;
-                    color = vec3(rC, color.g, bC) + vec3(band);
+                    float bleed = 0.002 + uStyleParams.y * 0.014;
+                    float trackY = fract(uv.y + uTime * 0.16);
+                    float jitter = (smoothstep(0.92, 0.96, trackY) - smoothstep(0.96, 1.0, trackY)) * uStyleParams.z * 0.022 * sin(uv.y * 120.0 + uTime * 28.0);
+                    float rC = texture2D(sTexture, clamp(uv + vec2(-bleed + jitter, 0.0), 0.0, 1.0)).r;
+                    float bC = texture2D(sTexture, clamp(uv + vec2( bleed + jitter, 0.0), 0.0, 1.0)).b;
+                    float band = step(0.982 - uStyleParams.z * 0.025, sin(uv.y * 14.0 + uTime * 4.5)) * (0.10 + uStyleParams.z * 0.16);
+                    vec3 vhs = vec3(rC, color.g, bC) + vec3(band);
+                    float vLum = luma(vhs);
+                    color = clamp(mix(vhs, vec3(vLum * 1.02, vLum, vLum * 0.96) + 0.04, uStyleParams.w * 0.22), 0.0, 1.0);
                 } else if (uEffectMode == 22) {
-                    float scan = 0.78 + 0.22 * sin(uv.y * 420.0);
-                    color *= scan;
+                    vec2 cUv = uv - 0.5;
+                    float curve = uStyleParams.z * 0.22;
+                    vec2 warped = clamp(uv + cUv * dot(cUv, cUv) * curve, 0.0, 1.0);
+                    vec3 crtCol = texture2D(sTexture, warped).rgb;
+                    float scanDepth = 0.08 + uStyleParams.y * 0.32;
+                    float scan = (1.0 - scanDepth) + scanDepth * sin(warped.y * 440.0);
+                    float phosphor = 1.0 + uStyleParams.w * 0.18;
+                    color = clamp(crtCol * scan * vec3(1.0, phosphor, 1.03), 0.0, 1.0);
                 } else if (uEffectMode == 23) {
-                    color = vec3(color.r * 1.10 + 0.03, color.g * 1.02 + 0.01, color.b * 0.84 - 0.02);
+                    float flick = 1.0 + sin(uTime * 19.0) * 0.035 * uStyleParams.w + (paperHash(vec2(floor(uTime * 18.0), 3.7)) - 0.5) * 0.06 * uStyleParams.w;
+                    vec3 warm8 = vec3(color.r * 1.12 + 0.035, color.g * 1.03 + 0.012, color.b * 0.82 - 0.02) * flick;
+                    float scratchX = abs(fract(uv.x * 7.0 + floor(uTime * 10.0) * 0.37) - 0.5);
+                    float scratch = (1.0 - smoothstep(0.0, 0.008, scratchX)) * uStyleParams.z * 0.24;
+                    vec2 gateD = abs(uv - 0.5) * 2.0;
+                    float gateEdge = smoothstep(1.0 - uStyleParams.y * 0.14, 1.0, max(gateD.x, gateD.y));
+                    color = clamp(warm8 + vec3(scratch * 0.9, scratch * 0.82, scratch * 0.65), 0.0, 1.0) * (1.0 - gateEdge * 0.88);
                 } else if (uEffectMode == 24) {
+                    float focusR = 0.12 + uStyleParams.y * 0.30;
+                    float feather = 0.14 + uStyleParams.z * 0.36;
                     float dist = length((uv - vec2(0.5, 0.45)) * vec2(1.0, 1.15));
-                    color = mix(color, smoothSample(uv, 4.2), smoothstep(0.22, 0.56, dist));
+                    float mask = smoothstep(focusR, focusR + feather, dist);
+                    vec3 blurred = smoothSample(uv, 2.4 + uStyleParams.x * 3.4);
+                    float hiPop = smoothstep(0.75, 0.96, luma(blurred)) * uStyleParams.w * 0.22;
+                    color = mix(color, clamp(blurred + vec3(hiPop), 0.0, 1.0), mask);
                 } else if (uEffectMode == 25) {
-                    float band = abs(uv.y - 0.5);
-                    color = mix(color, smoothSample(uv, 3.8), smoothstep(0.14, 0.38, band));
+                    float ang = (uStyleParams.w - 0.5) * 1.5708;
+                    vec2 p = uv - vec2(0.5, 1.0 - uStyleParams.z);
+                    float rotY = abs(p.y * cos(ang) - p.x * sin(ang));
+                    float halfBand = 0.06 + uStyleParams.y * 0.22;
+                    color = mix(color, smoothSample(uv, 3.8), smoothstep(halfBand, halfBand + 0.24, rotY));
                 } else if (uEffectMode == 26) {
                     vec2 vd = (uv - 0.5) * 1.42;
                     float falloff = pow(1.0 / sqrt(1.0 + dot(vd, vd)), 4.0);
                     color *= falloff;
                 } else if (uEffectMode == 27) {
-                    // Real highlight-reactive Cinestill red-orange halation bloom (only glows around bright lights)
                     vec3 hAcc = vec3(0.0);
                     vec2 ho = uTexelSize * 5.0;
                     for (int k = -2; k <= 2; k++) {
@@ -1800,8 +2206,9 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
                     vec3 halo = (hAcc / 7.5) * vec3(1.38, 0.48, 0.18);
                     color = 1.0 - (1.0 - color) * (1.0 - clamp(halo, 0.0, 0.85));
                 } else if (uEffectMode == 28) {
-                    vec2 dir = normalize(vec2(uMotionVector.x, uMotionVector.y) + vec2(0.0001, 0.0));
-                    float spread = (4.0 + 18.0 * clamp(uMotionVector.z, 0.12, 1.0)) * clamp(uEffectIntensity, 0.15, 1.0);
+                    float ang = (uStyleParams.z - 0.5) * 3.14159;
+                    vec2 dir = abs(uStyleParams.z - 0.5) > 0.03 ? vec2(cos(ang), sin(ang)) : normalize(vec2(uMotionVector.x, uMotionVector.y) + vec2(0.0001, 0.0));
+                    float spread = (3.0 + 18.0 * max(uStyleParams.y, uMotionVector.z)) * clamp(uEffectIntensity, 0.15, 1.0);
                     vec2 stepUv = dir * uTexelSize * (spread * 0.25);
                     vec3 acc = vec3(0.0);
                     float wSum = 0.0;
@@ -1819,20 +2226,19 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
                     float outline = smoothstep(0.22, 0.50, edge) * 0.16;
                     color = clamp((pastel + vec3(tooth)) * (1.0 - outline), 0.10, 0.99);
                 } else if (uEffectMode == 30) {
-                    // Double Exposure: rotated & shifted translucent ghost exposure
-                    vec2 d = (uv - 0.5) * 0.89;
-                    float ca = 0.9984;
-                    float sa = 0.0558;
-                    vec2 gUv = clamp(vec2(d.x * ca - d.y * sa, d.x * sa + d.y * ca) + vec2(0.54, 0.48), 0.0, 1.0);
+                    float shift = 0.02 + uStyleParams.y * 0.09;
+                    float ang = (uStyleParams.z - 0.5) * 0.52;
+                    vec2 d = (uv - 0.5) * 0.90;
+                    float ca = cos(ang);
+                    float sa = sin(ang);
+                    vec2 gUv = clamp(vec2(d.x * ca - d.y * sa, d.x * sa + d.y * ca) + vec2(0.5 + shift, 0.48), 0.0, 1.0);
                     vec3 ghost = texture2D(sTexture, gUv).rgb;
-                    color = clamp(mix(color, ghost, 0.42) * 1.08, 0.0, 1.0);
+                    color = clamp(mix(color, ghost, 0.44) * (1.02 + uStyleParams.w * 0.14), 0.0, 1.0);
                 } else if (uEffectMode == 31) {
-                    // Midtone-weighted 35mm Silver-Halide Film Grain
                     float gMask = 0.28 + 0.95 * (4.0 * lum * (1.0 - lum));
                     float grain = (paperHash(uv * 512.0 + vec2(uTime * 19.7, uTime * 31.3)) - 0.5) * 0.18 * gMask;
                     color = clamp(color + vec3(grain), 0.0, 1.0);
                 } else if (uEffectMode == 32) {
-                    // Highlight-Reactive Horizontal Anamorphic Blue Lens Flare (reacts to real lights!)
                     vec3 fAcc = vec3(0.0);
                     for (int k = -4; k <= 4; k++) {
                         float fk = float(k);
@@ -1843,37 +2249,234 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
                     vec3 streak = (fAcc / 3.8) * vec3(0.25, 0.85, 1.38);
                     color = 1.0 - (1.0 - color) * (1.0 - clamp(streak, 0.0, 0.88));
                 } else if (uEffectMode == 33) {
-                    // Long Exposure streak + warm light trail
                     vec3 sL = texture2D(sTexture, clamp(uv - vec2(0.014, 0.0), 0.0, 1.0)).rgb;
                     vec3 sR = texture2D(sTexture, clamp(uv + vec2(0.014, 0.0), 0.0, 1.0)).rgb;
                     float trail = exp(-abs(uv.y - 0.65) * 65.0) * (1.0 - abs(uv.x - 0.5) * 1.2);
-                    color = clamp(color * 0.54 + (sL + sR) * 0.23 + vec3(0.98, 0.65, 0.12) * max(0.0, trail) * 0.52, 0.0, 1.0);
+                    color = clamp(color * 0.54 + (sL + sR) * 0.23 + vec3(0.98, 0.65, 0.12) * max(0.0, trail) * (0.28 + uStyleParams.w * 0.42), 0.0, 1.0);
                 } else if (uEffectMode == 34) {
-                    // Light Painting luminous ribbon
                     float waveY = 0.48 + 0.18 * sin(uv.x * 7.5 + uTime * 1.8);
                     float dRib = abs(uv.y - waveY);
                     float core = exp(-dRib * 75.0);
                     float halo = exp(-dRib * 18.0);
                     color = clamp(color + vec3(0.95, 0.28, 0.62) * halo * 0.42 + vec3(0.25, 0.82, 1.0) * core * 0.78, 0.0, 1.0);
                 } else if (uEffectMode == 35) {
-                    // Star Trails concentric arcs
                     vec2 dp = uv - vec2(0.5, 0.22);
                     float r = length(dp);
                     float ring = pow(max(0.0, sin(r * 68.0)), 14.0) * smoothstep(0.10, 0.18, r) * (0.45 + 0.55 * sin(atan(dp.y, dp.x) * 3.0 + uTime * 0.6));
                     color = clamp(color + vec3(1.0, 0.96, 0.82) * ring * 0.55, 0.0, 1.0);
                 } else if (uEffectMode == 36) {
-                    // Panorama cinematic letterbox
                     if (uv.y < 0.18 || uv.y > 0.82) {
                         color = vec3(0.0);
                     }
                 } else if (uEffectMode == 37) {
-                    // Stop-Motion vivid color lift
                     float smL = luma(color);
                     color = clamp(mix(vec3(smL), color, 1.18), 0.0, 1.0);
+                } else if (uEffectMode == 38) {
+                    // Instant Film Light Leak: warm animated edge burn + subtle vintage matte frame
+                    float pulse = 0.88 + 0.12 * sin(uTime * 1.4);
+                    float edgeL = exp(-uv.x * (3.2 - uStyleParams.y * 1.4)) * pulse;
+                    float edgeR = exp(-(1.0 - uv.x) * 5.4) * (0.65 + 0.35 * cos(uTime * 0.9));
+                    vec3 leakHue = mix(vec3(1.0, 0.42, 0.08), vec3(1.0, 0.20, 0.46), uStyleParams.z);
+                    vec3 leak = leakHue * (edgeL * 0.68 + edgeR * 0.34) * (0.45 + uStyleParams.y * 0.65);
+                    color = 1.0 - (1.0 - color) * (1.0 - clamp(leak, 0.0, 0.82));
+                    vec2 frameD = abs(uv - 0.5) * 2.0;
+                    float border = smoothstep(0.955 - uStyleParams.w * 0.04, 0.985, max(frameD.x, frameD.y));
+                    color = mix(color, vec3(0.96, 0.94, 0.90), border * uStyleParams.w * 0.72);
+                }
+                color = mix(baseEffectColor, color, clamp(uEffectIntensity, 0.0, 1.0));
                 }
 
-                if (uEffectMode > 0) {
-                    color = mix(baseEffectColor, color, clamp(uEffectIntensity, 0.0, 1.0));
+                // =========================================================================
+                // SLOT 2: ATMOS LAYER (1..5 LIGHTS, 6..10 ANIMATED NATURE WEATHER)
+                // Thermal-scaled via uVideoFlags.y and bypassed during RAW hold-to-compare
+                // =========================================================================
+                if (uBaseFlags.w < 0.5 && uAtmosMode > 0) {
+                    float aInt = clamp(uAtmosParams.x, 0.0, 1.0) * clamp(uVideoFlags.y, 0.35, 1.0);
+                    if (aInt > 0.01) {
+                        if (uAtmosMode == 1) {
+                            // 1. Soft Halation / Pro-Mist Bloom
+                            float th = mix(0.88, 0.54, uAtmosParams.y);
+                            vec2 ho = uTexelSize * (2.5 + uAtmosParams.z * 5.5);
+                            vec3 hAcc = vec3(0.0);
+                            for (int k = -2; k <= 2; k++) {
+                                float fk = float(k);
+                                vec3 sh = texture2D(sTexture, clamp(uv + vec2(ho.x * fk, 0.0), 0.0, 1.0)).rgb;
+                                vec3 sv = texture2D(sTexture, clamp(uv + vec2(0.0, ho.y * fk), 0.0, 1.0)).rgb;
+                                float bh = smoothstep(th, 0.98, luma(sh));
+                                float bv = smoothstep(th, 0.98, luma(sv));
+                                hAcc += sh * (bh * bh) + sv * (bv * bv);
+                            }
+                            vec3 tint = mix(vec3(1.06, 1.00, 0.94), vec3(1.42, 0.46, 0.16), uAtmosParams.w);
+                            vec3 halo = clamp((hAcc / 7.2) * tint * aInt, 0.0, 0.85);
+                            color = 1.0 - (1.0 - color) * (1.0 - halo);
+                        } else if (uAtmosMode == 2) {
+                            // 2. Highlight-Reactive Anamorphic Streak Flare (Blue <-> Gold)
+                            float th = mix(0.90, 0.60, uAtmosParams.y);
+                            float span = 0.012 + uAtmosParams.z * 0.026;
+                            vec3 fAcc = vec3(0.0);
+                            for (int k = -4; k <= 4; k++) {
+                                float fk = float(k);
+                                vec3 sp = texture2D(sTexture, clamp(uv + vec2(fk * span, 0.0), 0.0, 1.0)).rgb;
+                                float br = smoothstep(th, 0.98, luma(sp));
+                                fAcc += sp * (br * br) * (1.0 - abs(fk) * 0.16);
+                            }
+                            vec3 fTint = mix(vec3(0.24, 0.82, 1.40), vec3(1.38, 0.86, 0.24), uAtmosParams.w);
+                            vec3 streak = clamp((fAcc / 3.6) * fTint * aInt, 0.0, 0.88);
+                            color = 1.0 - (1.0 - color) * (1.0 - streak);
+                        } else if (uAtmosMode == 3) {
+                            // 3. Neon Rim / Cyber Edge
+                            float nEdge = xdogEdge(uv, 1.45);
+                            float eGlow = clamp((nEdge - mix(0.18, 0.04, uAtmosParams.y)) * 4.2, 0.0, 1.0);
+                            vec3 c1 = mix(vec3(0.05, 0.92, 1.0), vec3(1.0, 0.20, 0.78), uAtmosParams.z);
+                            vec3 c2 = mix(vec3(1.0, 0.18, 0.82), vec3(0.32, 1.0, 0.52), uAtmosParams.z);
+                            vec3 neon = mix(c1, c2, clamp(uv.x * 0.65 + uv.y * 0.35, 0.0, 1.0));
+                            vec3 dimBg = color * mix(1.0, 0.18, uAtmosParams.w * aInt);
+                            color = clamp(dimBg + neon * eGlow * aInt * 1.15, 0.0, 1.0);
+                        } else if (uAtmosMode == 4) {
+                            // 4. Prism Glass Refraction
+                            float split = (0.004 + uAtmosParams.y * 0.022) * aInt;
+                            float ang = (uAtmosParams.z - 0.5) * 3.14159;
+                            vec2 dir = vec2(cos(ang), sin(ang)) * split;
+                            float rC = texture2D(sTexture, clamp(uv - dir, 0.0, 1.0)).r;
+                            float bC = texture2D(sTexture, clamp(uv + dir, 0.0, 1.0)).b;
+                            vec3 prism = vec3(rC, color.g, bC);
+                            float specBand = exp(-abs(dot(uv - 0.5, vec2(-sin(ang), cos(ang)))) * 9.0) * uAtmosParams.w * aInt;
+                            vec3 rainbow = vec3(0.5 + 0.5 * sin(uv.x * 18.0), 0.5 + 0.5 * sin(uv.x * 18.0 + 2.1), 0.5 + 0.5 * sin(uv.x * 18.0 + 4.2));
+                            color = clamp(mix(color, prism, aInt) + rainbow * specBand * 0.24, 0.0, 1.0);
+                        } else if (uAtmosMode == 5) {
+                            // 5. Cyber Glitch / Animated Signal Tear
+                            float sliceId = floor(uv.y * 26.0 + floor(uTime * 12.0) * 0.7);
+                            float trigger = step(0.84 - uAtmosParams.z * 0.24, paperHash(vec2(sliceId, floor(uTime * 9.0))));
+                            float tearX = trigger * (paperHash(vec2(sliceId * 3.1, floor(uTime * 15.0))) - 0.5) * 0.08 * uAtmosParams.z * aInt;
+                            float rgbOff = (0.004 + uAtmosParams.y * 0.020) * aInt;
+                            float gR = texture2D(sTexture, clamp(uv + vec2(tearX - rgbOff, 0.0), 0.0, 1.0)).r;
+                            float gG = texture2D(sTexture, clamp(uv + vec2(tearX, 0.0), 0.0, 1.0)).g;
+                            float gB = texture2D(sTexture, clamp(uv + vec2(tearX + rgbOff, 0.0), 0.0, 1.0)).b;
+                            float stat = (paperHash(uv * 420.0 + vec2(uTime * 37.0, uTime * 19.0)) - 0.5) * 0.22 * uAtmosParams.w * aInt;
+                            color = clamp(mix(color, vec3(gR, gG, gB), aInt) + vec3(stat), 0.0, 1.0);
+                        } else if (uAtmosMode == 6) {
+                            // 6. Golden Sunbeams (Volumetric Light Shafts + Drifting Dust Motes)
+                            vec2 src = vec2(0.10 + uAtmosParams.y * 0.80, -0.06);
+                            vec2 d = uv - src;
+                            float ang = atan(d.y, d.x);
+                            float dist = length(d);
+                            float ray1 = pow(0.5 + 0.5 * sin(ang * 13.0 + uTime * 0.32), 4.0);
+                            float ray2 = pow(0.5 + 0.5 * sin(ang * 21.0 - uTime * 0.24 + 1.4), 5.0);
+                            float beam = (ray1 * 0.65 + ray2 * 0.45) * exp(-dist * 1.45);
+                            float orb = exp(-dist * 3.2) * 0.48;
+                            vec2 dustUv = uv * 12.0 + vec2(uTime * 0.08, -uTime * 0.12);
+                            vec2 dustCell = fract(dustUv) - 0.5;
+                            float dustId = paperHash(floor(dustUv));
+                            float dust = smoothstep(0.11, 0.01, length(dustCell)) * step(0.84, dustId) * uAtmosParams.w * 0.65;
+                            vec3 sunHue = mix(vec3(1.0, 0.95, 0.82), vec3(1.0, 0.72, 0.24), uAtmosParams.z);
+                            vec3 shafts = sunHue * (beam * 0.52 + orb * 0.38 + dust) * aInt;
+                            color = 1.0 - (1.0 - color) * (1.0 - clamp(shafts, 0.0, 0.82));
+                        } else if (uAtmosMode == 7) {
+                            // 7. Rain & Shimmering Lens Drops (2 parallax rain layers + bokeh glass drops)
+                            float slant = (uAtmosParams.z - 0.5) * 0.65;
+                            float dens = 16.0 + uAtmosParams.y * 26.0 * uVideoFlags.y;
+                            vec2 rUv1 = vec2(uv.x + uv.y * slant, uv.y) * vec2(dens, dens * 0.20) - vec2(0.0, uTime * 4.6);
+                            vec2 c1 = fract(rUv1);
+                            float h1 = paperHash(floor(rUv1));
+                            float streak1 = smoothstep(0.12, 0.02, abs(c1.x - 0.5)) * smoothstep(0.0, 0.35, c1.y) * (1.0 - smoothstep(0.65, 1.0, c1.y)) * step(0.52, h1);
+                            vec2 rUv2 = vec2(uv.x + uv.y * slant, uv.y) * vec2(dens * 0.65, dens * 0.14) - vec2(0.0, uTime * 3.1);
+                            vec2 c2 = fract(rUv2);
+                            float h2 = paperHash(floor(rUv2) + 19.3);
+                            float streak2 = smoothstep(0.16, 0.03, abs(c2.x - 0.5)) * smoothstep(0.0, 0.4, c2.y) * (1.0 - smoothstep(0.7, 1.0, c2.y)) * step(0.62, h2);
+                            vec2 dUv = uv * vec2(7.0, 11.0) - vec2(0.0, uTime * 0.18);
+                            vec2 dc = fract(dUv) - 0.5;
+                            float dh = paperHash(floor(dUv) + 7.1);
+                            float lensDrop = smoothstep(0.24, 0.14, length(dc)) * step(0.74, dh) * uAtmosParams.w;
+                            float rainMask = (streak1 * 0.44 + streak2 * 0.32 + lensDrop * 0.28) * aInt;
+                            color = clamp(color + vec3(0.78, 0.90, 1.0) * rainMask, 0.0, 1.0);
+                        } else if (uAtmosMode == 8) {
+                            // 8. Soft Snowfall (2 drifting parallax bokeh flake layers)
+                            float drift = (uAtmosParams.w - 0.5) * 0.85;
+                            float dens = 9.0 + uAtmosParams.z * 16.0 * uVideoFlags.y;
+                            float radius = 0.07 + uAtmosParams.y * 0.16;
+                            vec2 sUv1 = uv * dens + vec2(sin(uTime * 0.9 + uv.y * 4.0) * 0.35 - uTime * drift, -uTime * 1.15);
+                            vec2 sc1 = fract(sUv1) - 0.5;
+                            float sh1 = paperHash(floor(sUv1));
+                            float f1 = smoothstep(radius, radius * 0.22, length(sc1)) * step(0.62, sh1);
+                            vec2 sUv2 = uv * (dens * 0.58) + vec2(cos(uTime * 0.7 + uv.y * 3.0) * 0.28 - uTime * drift * 0.6, -uTime * 0.72);
+                            vec2 sc2 = fract(sUv2) - 0.5;
+                            float sh2 = paperHash(floor(sUv2) + 31.7);
+                            float f2 = smoothstep(radius * 1.35, radius * 0.30, length(sc2)) * step(0.74, sh2);
+                            float snow = (f1 * 0.65 + f2 * 0.48) * aInt;
+                            color = clamp(color + vec3(0.95, 0.98, 1.0) * snow, 0.0, 1.0);
+                        } else if (uAtmosMode == 9) {
+                            // 9. Dream Mist / Rolling Low Fog
+                            float fogTop = 1.0 - clamp(uAtmosParams.y * 0.92, 0.08, 0.92);
+                            float soft = 0.16 + uAtmosParams.z * 0.45;
+                            float wisp = 0.5 + 0.5 * sin(uv.x * 5.2 + uTime * 0.42 + sin(uv.y * 6.0 - uTime * 0.25));
+                            float hMask = smoothstep(fogTop - soft, fogTop + soft * 0.65, uv.y);
+                            float fog = hMask * (0.58 + 0.42 * wisp) * aInt * 0.72;
+                            vec3 fogHue = mix(vec3(0.84, 0.91, 0.98), vec3(1.0, 0.91, 0.76), uAtmosParams.w);
+                            color = mix(color, fogHue, clamp(fog, 0.0, 0.78));
+                        } else if (uAtmosMode == 10) {
+                            // 10. Fireflies & Drifting Rose Petals
+                            float dens = 6.0 + uAtmosParams.y * 10.0 * uVideoFlags.y;
+                            float rad = 0.08 + uAtmosParams.z * 0.18;
+                            vec2 pUv = uv * dens + vec2(sin(uTime * 0.6 + uv.y * 5.0) * 0.35, cos(uTime * 0.5 + uv.x * 4.0) * 0.30 - uTime * 0.22);
+                            vec2 pc = fract(pUv) - 0.5;
+                            float ph = paperHash(floor(pUv) + 11.4);
+                            float pulse = 0.55 + 0.45 * sin(uTime * 3.0 + ph * 18.0);
+                            float orb = smoothstep(rad, rad * 0.12, length(pc)) * step(0.68, ph) * pulse;
+                            vec3 orbCol = mix(vec3(1.0, 0.88, 0.32), vec3(1.0, 0.48, 0.68), uAtmosParams.w);
+                            color = 1.0 - (1.0 - color) * (1.0 - clamp(orbCol * orb * aInt * 0.88, 0.0, 0.86));
+                        }
+                    }
+                }
+
+                // =========================================================================
+                // SLOT 3: FACE / BEAUTY LAYER (1..4 SKIN-MASKED NATURAL RETOUCH & MAKEUP)
+                // =========================================================================
+                if (uBaseFlags.w < 0.5 && uBeautyMode > 0) {
+                    float bLum = luma(color);
+                    float skinMask = smoothstep(0.02, 0.18, color.r - color.b) *
+                                     smoothstep(-0.02, 0.13, color.r - color.g) *
+                                     smoothstep(0.16, 0.36, bLum) *
+                                     (1.0 - smoothstep(0.80, 0.96, bLum));
+                    if (uBeautyMode == 1) {
+                        // 1. Natural Skin Soft (Edge-preserving 5-tap bilateral on skin + crisp non-skin eyes)
+                        vec2 bs = uTexelSize * (1.8 + uBeautyParams.x * 2.2);
+                        vec3 s1 = texture2D(sTexture, clamp(uv + vec2(-bs.x, 0.0), 0.0, 1.0)).rgb;
+                        vec3 s2 = texture2D(sTexture, clamp(uv + vec2( bs.x, 0.0), 0.0, 1.0)).rgb;
+                        vec3 s3 = texture2D(sTexture, clamp(uv + vec2(0.0, -bs.y), 0.0, 1.0)).rgb;
+                        vec3 s4 = texture2D(sTexture, clamp(uv + vec2(0.0,  bs.y), 0.0, 1.0)).rgb;
+                        vec3 avg4 = (s1 + s2 + s3 + s4) * 0.25;
+                        float edgePres = exp(-length(color - avg4) * 14.0);
+                        vec3 softSkin = mix(color, avg4, uBeautyParams.x * 0.72 * skinMask * edgePres);
+                        vec3 evenTone = mix(softSkin, softSkin * vec3(1.02, 1.01, 0.99) + vec3(0.025), uBeautyParams.y * 0.35 * skinMask);
+                        vec3 softLit = evenTone + vec3(0.04, 0.035, 0.03) * uBeautyParams.z * skinMask;
+                        vec3 eyeCrisp = clamp(softLit + (color - avg4) * uBeautyParams.w * 0.55 * (1.0 - skinMask), 0.0, 1.0);
+                        color = eyeCrisp;
+                    } else if (uBeautyMode == 2) {
+                        // 2. Studio Face Light (Softbox Key Fill + Warmth + Catchlight)
+                        float centerMask = exp(-dot((uv - vec2(0.5, 0.44)) * vec2(1.4, 1.2), (uv - vec2(0.5, 0.44)) * vec2(1.4, 1.2)) * 2.2);
+                        vec3 keyHue = mix(vec3(0.95, 0.98, 1.0), vec3(1.06, 0.98, 0.88), uBeautyParams.y);
+                        float lift = (0.04 + uBeautyParams.x * 0.14) * centerMask * (0.45 + 0.55 * skinMask);
+                        float shadowFill = (1.0 - smoothstep(0.08, 0.52, bLum)) * uBeautyParams.z * 0.14 * centerMask;
+                        float catchSparkle = smoothstep(0.76, 0.96, bLum) * uBeautyParams.w * 0.16 * centerMask;
+                        color = clamp(color * mix(vec3(1.0), keyHue, centerMask * uBeautyParams.x * 0.55) + vec3(lift + shadowFill + catchSparkle), 0.0, 1.0);
+                    } else if (uBeautyMode == 3) {
+                        // 3. Editorial Makeup (Natural Lip Tint, Cheek Blush & Eye Contrast)
+                        float lipMask = smoothstep(0.08, 0.26, color.r - color.g) * smoothstep(0.06, 0.22, color.r - color.b) * smoothstep(0.14, 0.30, bLum) * (1.0 - smoothstep(0.58, 0.78, bLum));
+                        vec3 lipTint = mix(vec3(0.96, 0.42, 0.52), vec3(0.72, 0.14, 0.34), uBeautyParams.y);
+                        color = mix(color, clamp(color * 0.62 + lipTint * 0.48, 0.0, 1.0), lipMask * uBeautyParams.x * 0.65);
+                        float cheekDist = length((uv - vec2(0.5, 0.48)) * vec2(1.3, 1.5));
+                        float blushMask = smoothstep(0.42, 0.14, cheekDist) * skinMask;
+                        color = mix(color, clamp(color + vec3(0.14, 0.02, 0.05), 0.0, 1.0), blushMask * uBeautyParams.z * 0.45);
+                        float eyeDef = (1.0 - skinMask) * (1.0 - smoothstep(0.08, 0.38, bLum));
+                        color = clamp(color * (1.0 - eyeDef * uBeautyParams.w * 0.24), 0.0, 1.0);
+                    } else if (uBeautyMode == 4) {
+                        // 4. Radiant Editorial Glow (Luminous Sheen + Soft Sculpt + Dewy Finish)
+                        float hiSkin = smoothstep(0.46, 0.88, bLum) * skinMask;
+                        vec3 glowCol = mix(vec3(1.0, 0.96, 0.92), vec3(1.0, 0.90, 0.78), uBeautyParams.w);
+                        color = clamp(color + glowCol * hiSkin * uBeautyParams.x * (0.14 + uBeautyParams.z * 0.14), 0.0, 1.0);
+                        float edgeSculpt = smoothstep(0.24, 0.58, length(uv - vec2(0.5, 0.46))) * skinMask;
+                        color *= (1.0 - edgeSculpt * uBeautyParams.y * 0.14);
+                    }
                 }
 
                 // Apply Custom Filter preset adjustments if active
@@ -1883,24 +2486,29 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
                     color = (color - 0.5) * uCustomFilter.y + 0.5 + uCustomFilter.x;
                 }
 
-                // Apply Extra Toggled Overlays (Film Grain / Vignette / Cine Flare)
-                if (uExtraFlags.x > 0.5 && uEffectMode != 31) {
-                    float gNoise = (paperHash(uv * 512.0 + vec2(uTime * 17.3, uTime * 29.1)) - 0.5) * 0.18;
-                    color += vec3(gNoise);
+                // Apply Filter Lab Optical Cosine^4 Vignette & Organic Luminance-Weighted 35mm Grain (skip during Compare Bypass)
+                if (uBaseFlags.w < 0.5) {
+                    float vigAmt = max(uLabFinish.y, (uExtraFlags.y > 0.5 && uEffectMode != 26) ? 0.55 : 0.0);
+                    if (vigAmt > 0.01 && uEffectMode != 26) {
+                        vec2 vd = (uv - 0.5) * 1.32;
+                        float cosT = 1.0 / sqrt(1.0 + dot(vd, vd));
+                        color *= mix(1.0, pow(cosT, 3.6), vigAmt);
+                    }
+                    float grainAmt = max(uLabFinish.z, (uExtraFlags.x > 0.5 && uEffectMode != 31) ? 0.14 : 0.0);
+                    if (grainAmt > 0.005 && uEffectMode != 31) {
+                        float gLum = luma(color);
+                        float gMask = 0.25 + 0.95 * (4.0 * gLum * (1.0 - gLum));
+                        // Organic animated 24fps film grain in Video mode vs fine steady preview grain in Photo mode
+                        float grainClock = uVideoFlags.x > 0.5 ? floor(uTime * 24.0) : floor(uTime * 6.0);
+                        float gNoise = (paperHash(uv * 520.0 + vec2(grainClock * 17.3, grainClock * 29.1)) - 0.5) * grainAmt * gMask;
+                        color = clamp(color + vec3(gNoise), 0.0, 1.0);
+                    }
                 }
-                if (uExtraFlags.y > 0.5 && uEffectMode != 26) {
-                    float vDist = length(uv - 0.5);
-                    color *= clamp(1.08 - vDist * 1.02, 0.28, 1.0);
-                }
-                if (uExtraFlags.z > 0.5 && uEffectMode != 32) {
+                if (uExtraFlags.z > 0.5 && uEffectMode != 32 && uAtmosMode != 2) {
                     float f1 = exp(-abs(uv.y - 0.48) * 42.0) * (1.0 - abs(uv.x - 0.5) * 1.35);
                     color += vec3(0.0, 0.82, 1.0) * max(0.0, f1) * 0.48;
                 }
 
-                // Apply Brightness / Contrast / Saturation sliders
-                float gFinal = luma(color);
-                color = mix(vec3(gFinal), color, uAdjustments.z);
-                color = (color - 0.5) * uAdjustments.y + 0.5 + uAdjustments.x;
                 gl_FragColor = vec4(clamp(color, 0.0, 1.0), 1.0);
             }
         """

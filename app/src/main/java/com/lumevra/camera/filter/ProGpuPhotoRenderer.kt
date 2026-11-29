@@ -36,10 +36,19 @@ class ProGpuPhotoRenderer(private val context: Context) {
     data class FilmGradeParams(
         val filterId: String = "normal",
         val colorMatrix20: FloatArray? = null,
-        val brightnessPercent: Int = 0,
-        val contrastPercent: Int = 0,
-        val saturationPercent: Int = 0,
-        val clarityAmount: Float = 0.22f,
+        val filterIntensity: Int = 100,    // 0..100
+        val brightnessPercent: Int = 0,    // -100..+100
+        val contrastPercent: Int = 0,      // -100..+100
+        val saturationValue: Int = 100,    // 0..200 (100 = neutral, 0 = B&W, 200 = vivid)
+        val temperature: Int = 0,          // -100..+100
+        val tint: Int = 0,                 // -100..+100
+        val highlights: Int = 0,           // -100..+100
+        val shadows: Int = 0,              // -100..+100
+        val sharpness: Int = 0,            // 0..100
+        val fade: Int = 0,                 // 0..100
+        val vignette: Int = 0,             // 0..100
+        val grain: Int = 0,                // 0..100
+        val clarityAmount: Float = 0.12f,
         val grainAmount: Float = 0f,
         val vignetteAmount: Float = 0f,
         val halationAmount: Float = 0f,
@@ -279,27 +288,56 @@ class ProGpuPhotoRenderer(private val context: Context) {
                     GLES20.glUniform3fv(GLES20.glGetUniformLocation(progFilmGrade, "uColorOff"), 1, off, 0)
                 }
 
-                // Pack Filmic Curve params: x=toeLift, y=contrastS, z=shoulderSoft, w=saturation
-                val sliderSat = (1f + params.saturationPercent / 100f).coerceIn(0f, 2.2f)
-                val sliderCon = (1f + params.contrastPercent / 100f).coerceIn(0.45f, 1.85f)
-                val sliderBri = (params.brightnessPercent / 220f).coerceIn(-0.45f, 0.45f)
+                // Pack Base Film Profile Curve params: x=toeLift, y=sContrast, z=shoulderSoft, w=baseSaturation
+                val baseIntensity = (params.filterIntensity.coerceIn(0, 100) / 100f)
+                val userBri = (params.brightnessPercent.coerceIn(-100, 100) / 220f)
+                val userCon = if (params.contrastPercent >= 0) {
+                    1f + (params.contrastPercent.coerceIn(0, 100) / 125f)
+                } else {
+                    1f + (params.contrastPercent.coerceIn(-100, 0) / 185f)
+                }
+                val userSat = (params.saturationValue.coerceIn(0, 200) / 100f)
+                val userTemp = (params.temperature.coerceIn(-100, 100) / 100f)
+                val userTint = (params.tint.coerceIn(-100, 100) / 100f)
+                val userHigh = (params.highlights.coerceIn(-100, 100) / 100f)
+                val userShad = (params.shadows.coerceIn(-100, 100) / 100f)
+                val userSharp = (params.sharpness.coerceIn(0, 100) / 100f)
+                val userFade = (params.fade.coerceIn(0, 100) / 100f) * 0.16f
+                val totalVig = ((params.vignette.coerceIn(0, 100) / 100f) * 0.82f + params.vignetteAmount + profile.vignetteBoost * baseIntensity).coerceIn(0f, 0.92f)
+                val totalGrain = ((params.grain.coerceIn(0, 100) / 100f) * 0.28f + params.grainAmount + profile.grainBoost * baseIntensity).coerceIn(0f, 0.45f)
+
                 GLES20.glUniform4f(
                     GLES20.glGetUniformLocation(progFilmGrade, "uCurveParams"),
                     profile.toeLift,
-                    profile.sContrast * sliderCon,
+                    profile.sContrast,
                     profile.shoulderSoft,
-                    if (profile.isMono) 0f else (profile.saturation * sliderSat)
+                    if (profile.isMono) 0f else profile.saturation
                 )
                 GLES20.glUniform3f(GLES20.glGetUniformLocation(progFilmGrade, "uShadowTint"), profile.shadowR, profile.shadowG, profile.shadowB)
                 GLES20.glUniform3f(GLES20.glGetUniformLocation(progFilmGrade, "uMidTint"), profile.midR, profile.midG, profile.midB)
                 GLES20.glUniform3f(GLES20.glGetUniformLocation(progFilmGrade, "uHighTint"), profile.highR, profile.highG, profile.highB)
                 GLES20.glUniform4f(
                     GLES20.glGetUniformLocation(progFilmGrade, "uDetailParams"),
-                    (params.clarityAmount + profile.clarityBoost).coerceIn(0f, 0.65f),
-                    (params.grainAmount + profile.grainBoost).coerceIn(0f, 0.45f),
-                    (params.vignetteAmount + profile.vignetteBoost).coerceIn(0f, 0.85f),
-                    sliderBri
+                    (params.clarityAmount * baseIntensity + profile.clarityBoost * baseIntensity).coerceIn(0f, 0.65f),
+                    totalGrain,
+                    totalVig,
+                    userBri
                 )
+                GLES20.glUniform4f(
+                    GLES20.glGetUniformLocation(progFilmGrade, "uLabTone"),
+                    baseIntensity,
+                    userCon,
+                    userHigh,
+                    userShad
+                )
+                GLES20.glUniform4f(
+                    GLES20.glGetUniformLocation(progFilmGrade, "uLabColor"),
+                    userSat,
+                    userTemp,
+                    userTint,
+                    userFade
+                )
+                GLES20.glUniform1f(GLES20.glGetUniformLocation(progFilmGrade, "uLabSharpness"), userSharp)
                 GLES20.glUniform4f(
                     GLES20.glGetUniformLocation(progFilmGrade, "uExtraParams"),
                     if (profile.isMono) 1f else 0f,
@@ -833,8 +871,9 @@ class ProGpuPhotoRenderer(private val context: Context) {
 
     // =========================================================================
     // FILMIC STOCK PROFILES (Non-Linear Toe/S-Curve/Shoulder + 3-Way Split Toning)
+    // Shared publicly so OpenGLSurfaceProcessor (Live Preview/Video) & ProGpuPhotoRenderer match 1:1
     // =========================================================================
-    private data class FilmStockProfile(
+    data class FilmStockProfile(
         val id: Int,
         val toeLift: Float,
         val sContrast: Float,
@@ -850,8 +889,11 @@ class ProGpuPhotoRenderer(private val context: Context) {
         val skinProtect: Float = 0.65f
     )
 
-    private fun resolveFilmProfile(filterId: String): FilmStockProfile {
-        return when (filterId.lowercase(Locale.ROOT)) {
+    private fun resolveFilmProfile(filterId: String): FilmStockProfile = resolveSharedFilmProfile(filterId)
+
+    companion object {
+        fun resolveSharedFilmProfile(filterId: String): FilmStockProfile {
+            return when (filterId.lowercase(Locale.ROOT)) {
             "portra_400", "filter_portra_400" -> FilmStockProfile(
                 id = 1, toeLift = 0.032f, sContrast = 1.06f, shoulderSoft = 0.24f, saturation = 1.08f,
                 shadowR = 0.01f, shadowG = 0.022f, shadowB = 0.028f,
@@ -976,12 +1018,11 @@ class ProGpuPhotoRenderer(private val context: Context) {
                 shadowR = 0f, shadowG = 0f, shadowB = 0f,
                 midR = 0f, midG = 0f, midB = 0f,
                 highR = 0f, highG = 0f, highB = 0f,
-                clarityBoost = 0.0f, grainBoost = 0.0f, vignetteBoost = 0.0f, skinProtect = 0.50f
+                clarityBoost = 0.0f, grainBoost = 0.0f, vignetteBoost = 0.0f, skinProtect = 0.70f
             )
+            }
         }
-    }
 
-    companion object {
         private const val TAG = "ProGpuPhotoRenderer"
 
         private const val VS_QUAD = """
@@ -1265,7 +1306,7 @@ class ProGpuPhotoRenderer(private val context: Context) {
             }
         """
 
-        // PILLAR 1: PRO FILMIC & CINEMA FILM STOCK SHADER
+        // PILLAR 1: PRO FILMIC & CINEMA 12-CONTROL FILTER ENGINE SHADER
         private const val FS_FILM_GRADE = """
             #ifdef GL_FRAGMENT_PRECISION_HIGH
             precision highp float;
@@ -1279,11 +1320,14 @@ class ProGpuPhotoRenderer(private val context: Context) {
             uniform float uUseColorMat;
             uniform mat3 uColorMat;
             uniform vec3 uColorOff;
-            uniform vec4 uCurveParams;  // toeLift, sContrast, shoulderSoft, saturation
+            uniform vec4 uCurveParams;  // base: toeLift, sContrast, shoulderSoft, baseSat
             uniform vec3 uShadowTint;
             uniform vec3 uMidTint;
             uniform vec3 uHighTint;
-            uniform vec4 uDetailParams; // clarity, grain, vignette, brightness
+            uniform vec4 uDetailParams; // clarity, totalGrain, totalVignette, userBrightness
+            uniform vec4 uLabTone;      // filterIntensity(0..1), userContrast, highlights(-1..1), shadows(-1..1)
+            uniform vec4 uLabColor;     // userSaturation(0..2), temperature(-1..1), tint(-1..1), userFade(0..0.16)
+            uniform float uLabSharpness; // edge-aware micro-sharpness (0..1)
             uniform vec4 uExtraParams;  // isMono, skinProtect, halationAmt, flareAmt
             uniform vec2 uTexSize;
             uniform float uSeed;
@@ -1293,13 +1337,11 @@ class ProGpuPhotoRenderer(private val context: Context) {
             // Soft filmic S-curve with matte toe lift & creamy highlight shoulder roll-off
             vec3 filmCurve(vec3 x, float toe, float con, float shoulder) {
                 vec3 c = clamp(x, 0.0, 1.0);
-                // S-curve around perceptual midpoint 0.48
                 vec3 centered = c - 0.48;
-                vec3 s = clamp(0.48 + centered * con / (1.0 + abs(centered) * (con - 1.0) * 0.55), 0.0, 1.0);
-                // Highlight shoulder compression (prevents digital harsh white clipping)
+                float damp = max(0.0, con - 1.0) * 0.55;
+                vec3 s = clamp(0.48 + centered * con / (1.0 + abs(centered) * damp), 0.0, 1.0);
                 vec3 softHi = s / (1.0 + shoulder * max(vec3(0.0), s - 0.55));
                 softHi = softHi * (1.0 + shoulder * 0.45);
-                // Matte film toe lift
                 return clamp(toe + softHi * (1.0 - toe), 0.0, 1.0);
             }
 
@@ -1315,49 +1357,94 @@ class ProGpuPhotoRenderer(private val context: Context) {
                 vec3 orig = texture2D(uTexOrig, vUv).rgb;
                 vec3 smoothC = texture2D(uTexSmooth, vUv).rgb;
 
-                // 1. Optical Local Clarity (midtone-weighted micro-contrast without halos)
+                // 1. Edge-Aware Micro-Sharpness (0..100) + Optical Local Clarity (avoids skin-pore / night-sky noise)
                 float origLum = luma(orig);
                 float midWeight = 4.0 * origLum * (1.0 - origLum);
                 vec3 detail = orig - smoothC;
-                vec3 c = clamp(orig + detail * (uDetailParams.x * (0.45 + 0.75 * midWeight)), 0.0, 1.0);
+                float edgeMag = length(detail);
+                float noiseGate = smoothstep(0.012, 0.065, edgeMag);
+                float sharpBoost = uLabSharpness * 1.15 * noiseGate;
+                float clarityBoost = uDetailParams.x * (0.45 + 0.75 * midWeight);
+                vec3 c = clamp(orig + detail * (clarityBoost + sharpBoost), 0.0, 1.0);
 
-                // 2. Brightness lift before tone curve
-                c = clamp(c + vec3(uDetailParams.w), 0.0, 1.0);
+                // 2. Perceptual Temperature & Tint White-Balance (luminance-preserving)
+                float temp = uLabColor.y;
+                float tint = uLabColor.z;
+                if (abs(temp) > 0.002 || abs(tint) > 0.002) {
+                    float preL = luma(c);
+                    vec3 wb = vec3(
+                        c.r * (1.0 + temp * 0.24 + tint * 0.12),
+                        c.g * (1.0 + temp * 0.03 - tint * 0.18),
+                        c.b * (1.0 - temp * 0.26 + tint * 0.12)
+                    );
+                    float postL = max(luma(wb), 0.001);
+                    c = clamp(mix(wb, wb * (preL / postL), 0.45), 0.0, 1.0);
+                }
 
-                if (uUseColorMat > 0.5) {
-                    c = clamp(uColorMat * c + uColorOff, 0.0, 1.0);
-                    c = filmCurve(c, 0.0, uCurveParams.y, 0.14);
-                } else {
-                    // Skin-tone protection mask (warm peach/orange band stays natural under teal/cool grades)
-                    float skinScore = smoothstep(0.02, 0.20, c.r - c.b) *
-                                      smoothstep(-0.02, 0.14, c.r - c.g) *
-                                      smoothstep(0.14, 0.35, origLum) *
-                                      (1.0 - smoothstep(0.76, 0.94, origLum));
-                    float skinKeep = skinScore * uExtraParams.y;
+                // 3. Luminance-Masked Highlights & Shadows Recovery/Lift
+                float hiAdj = uLabTone.z;
+                float shAdj = uLabTone.w;
+                if (abs(hiAdj) > 0.002 || abs(shAdj) > 0.002) {
+                    float curL = luma(c);
+                    float hiMask = smoothstep(0.45, 0.96, curL);
+                    float shMask = 1.0 - smoothstep(0.04, 0.56, curL);
+                    float hiShift = hiAdj * 0.28 * hiMask * hiMask;
+                    float shShift = shAdj * 0.30 * shMask * shMask;
+                    float targetL = clamp(curL + hiShift + shShift, 0.0, 1.0);
+                    float ratio = (curL > 0.004) ? (targetL / curL) : 1.0;
+                    vec3 scaled = mix(c + vec3(hiShift + shShift), c * ratio, 0.65);
+                    c = clamp(scaled, 0.0, 1.0);
+                }
 
-                    // 3. Filmic Non-Linear Toe / S-Curve / Highlight Shoulder
-                    c = filmCurve(c, uCurveParams.x, uCurveParams.y, uCurveParams.z);
+                // Skin-tone protection mask (keeps faces natural under split-toning & high saturation)
+                float curSkinLum = luma(c);
+                float skinScore = smoothstep(0.02, 0.20, c.r - c.b) *
+                                  smoothstep(-0.02, 0.14, c.r - c.g) *
+                                  smoothstep(0.14, 0.35, curSkinLum) *
+                                  (1.0 - smoothstep(0.76, 0.94, curSkinLum));
+                float skinKeep = skinScore * uExtraParams.y;
 
-                    // 4. 3-Way Perceptual Split Toning (Shadow / Midtone / Highlight)
-                    float l = luma(c);
-                    float wShadow = pow(clamp(1.0 - l * 1.45, 0.0, 1.0), 1.6);
-                    float wHigh = pow(clamp((l - 0.35) * 1.54, 0.0, 1.0), 1.5);
-                    float wMid = clamp(1.0 - wShadow - wHigh, 0.0, 1.0);
-                    vec3 splitShift = uShadowTint * wShadow * (1.0 - skinKeep * 0.65)
-                                    + uMidTint * wMid * (1.0 - skinKeep * 0.35)
-                                    + uHighTint * wHigh * (1.0 - skinKeep * 0.45);
-                    c = clamp(c + splitShift, 0.0, 1.0);
-
-                    // 5. Saturation / Monochrome Silver-Gelatin Channel Mix
-                    if (uExtraParams.x > 0.5) {
-                        // Classic panchromatic red-weighted B&W mix (brightens skin, deepens blue skies!)
-                        float bw = dot(c, vec3(0.36, 0.54, 0.10));
-                        c = clamp(vec3(bw) + splitShift * 0.6, 0.0, 1.0);
+                // 4. Base Filter Profile (Filmic Curve + 3-Way Split Toning + Panchromatic B&W), blended by Filter Intensity
+                float fInt = clamp(uLabTone.x, 0.0, 1.0);
+                if (fInt > 0.002) {
+                    vec3 graded = c;
+                    if (uUseColorMat > 0.5) {
+                        graded = clamp(uColorMat * graded + uColorOff, 0.0, 1.0);
+                        graded = filmCurve(graded, 0.0, 1.04, 0.14);
                     } else {
-                        float lg = luma(c);
-                        float effSat = mix(uCurveParams.w, min(uCurveParams.w, 1.12), skinKeep * 0.6);
-                        c = clamp(mix(vec3(lg), c, effSat), 0.0, 1.0);
+                        graded = filmCurve(graded, uCurveParams.x, uCurveParams.y, uCurveParams.z);
+                        float l = luma(graded);
+                        float wShadow = pow(clamp(1.0 - l * 1.45, 0.0, 1.0), 1.6);
+                        float wHigh = pow(clamp((l - 0.35) * 1.54, 0.0, 1.0), 1.5);
+                        float wMid = clamp(1.0 - wShadow - wHigh, 0.0, 1.0);
+                        vec3 splitShift = uShadowTint * wShadow * (1.0 - skinKeep * 0.65)
+                                        + uMidTint * wMid * (1.0 - skinKeep * 0.35)
+                                        + uHighTint * wHigh * (1.0 - skinKeep * 0.45);
+                        graded = clamp(graded + splitShift, 0.0, 1.0);
+
+                        if (uExtraParams.x > 0.5) {
+                            float bw = dot(graded, vec3(0.36, 0.54, 0.10));
+                            graded = clamp(vec3(bw) + splitShift * 0.6, 0.0, 1.0);
+                        } else {
+                            float lg = luma(graded);
+                            float baseSat = mix(uCurveParams.w, min(uCurveParams.w, 1.14), skinKeep * 0.55);
+                            graded = clamp(mix(vec3(lg), graded, baseSat), 0.0, 1.0);
+                        }
                     }
+                    c = mix(c, graded, fInt);
+                }
+
+                // 5. User Brightness (-100..+100), Filmic S-Curve Contrast (-100..+100), Skin-Protected Saturation (0..200), Matte Fade (0..100)
+                c = clamp(c + vec3(uDetailParams.w), 0.0, 1.0);
+                if (abs(uLabTone.y - 1.0) > 0.002 || uLabColor.w > 0.001) {
+                    c = filmCurve(c, uLabColor.w, uLabTone.y, 0.12);
+                }
+                if (abs(uLabColor.x - 1.0) > 0.002) {
+                    float lg2 = luma(c);
+                    float effUserSat = (uLabColor.x > 1.0)
+                        ? mix(uLabColor.x, 1.0 + (uLabColor.x - 1.0) * 0.45, skinKeep * 0.72)
+                        : uLabColor.x;
+                    c = clamp(mix(vec3(lg2), c, effUserSat), 0.0, 1.0);
                 }
 
                 // 6. Optional Real Highlight Bloom (Halation or Anamorphic Streak)

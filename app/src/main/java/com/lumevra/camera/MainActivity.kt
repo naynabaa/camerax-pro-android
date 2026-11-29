@@ -101,6 +101,9 @@ import android.hardware.SensorManager
 import com.lumevra.camera.overlay.ProOverlayView
 import com.lumevra.camera.databinding.ActivityMainBinding
 import com.lumevra.camera.filter.FilterManager
+import com.lumevra.camera.filter.FilterDialWheelView
+import com.lumevra.camera.filter.FilterRecipeMatcher
+import com.lumevra.camera.filter.EffectStudioEngine
 import com.lumevra.camera.filter.OpenGLSurfaceProcessor
 import com.lumevra.camera.filter.ProGpuPhotoRenderer
 import com.lumevra.camera.effect.MotionBlurProcessor
@@ -1407,6 +1410,7 @@ class MainActivity : AppCompatActivity() {
             }
             showHudNotice("THERMAL NOMINAL: Full CameraX Analysis & Capture Resolution Restored")
         }
+        syncAllStateToOpenGLProcessor()
         syncWorldArLifecycleAndPower()
         syncStylizeLoopState()
     }
@@ -1473,8 +1477,52 @@ class MainActivity : AppCompatActivity() {
     private var dollyZoomAnimator: android.animation.ValueAnimator? = null
     private var smoothRollDeg: Float = 0f
 
-    enum class CreativeTarget { FILTERS, EFFECTS, ART, TOON }
+    enum class CreativeTarget { FILTERS, EFFECTS }
     private var currentCreativeTarget = CreativeTarget.FILTERS
+    private var activeStyleEffectId: String = "none"
+    private var activeAtmosEffectId: String = "none"
+    private var activeBeautyEffectId: String = "none"
+    private var activeEffectCategory: EffectStudioEngine.EffectCategory = EffectStudioEngine.EffectCategory.OPTICS
+    private var focusedEffectId: String? = null
+    private var activeEffectParamIdx: Int = 0
+    private var isUpdatingEffectWheel: Boolean = false
+    private val effectParamValues: MutableMap<String, IntArray> = mutableMapOf()
+    private val dynamicEffectChips = mutableListOf<Pair<TextView, String>>()
+    private var pausedStyleForMode: String? = null
+    private var pausedAtmosForMode: String? = null
+    private var pausedBeautyForMode: String? = null
+
+    private fun getEffectParamsArray(effectId: String): IntArray {
+        val spec = EffectStudioEngine.findById(effectId)
+        return effectParamValues.getOrPut(effectId) {
+            if (spec != null) IntArray(4) { i -> spec.params.getOrNull(i)?.defaultVal ?: 50 }
+            else intArrayOf(80, 50, 50, 50)
+        }
+    }
+
+    private fun hasAnyStackedEffect(): Boolean {
+        return activeStyleEffectId != "none" || activeAtmosEffectId != "none" || activeBeautyEffectId != "none"
+    }
+
+    private fun activeEffectSlotCount(): Int {
+        var c = 0
+        if (activeStyleEffectId != "none") c++
+        if (activeAtmosEffectId != "none") c++
+        if (activeBeautyEffectId != "none") c++
+        return c
+    }
+
+    private fun currentThermalEffectScale(): Float {
+        if (!::thermalGuardManager.isInitialized) return 1.0f
+        return when (thermalGuardManager.currentPolicy.tier) {
+            ThermalGuardManager.ThermalTier.NOMINAL -> 1.0f
+            ThermalGuardManager.ThermalTier.MODERATE -> 0.80f
+            ThermalGuardManager.ThermalTier.SEVERE -> 0.58f
+            ThermalGuardManager.ThermalTier.CRITICAL,
+            ThermalGuardManager.ThermalTier.EMERGENCY -> 0.40f
+        }
+    }
+
     private val artEffectIds = setOf(
         "oil_canvas", "charcoal_sketch", "watercolor_wash", "ink_and_line",
         "pastel_chalk", "halftone_print", "cyanotype", "woodcut_engraving",
@@ -1485,15 +1533,55 @@ class MainActivity : AppCompatActivity() {
         "cel_shaded_studio", "graphic_novel_noir", "manga_ink", "pop_art_print",
         "line_art_minimalist", "ligne_claire", "clay_vinyl_3d"
     )
+    data class SavedFilterRecipe(
+        val id: String,
+        val name: String,
+        val baseFilterId: String,
+        val filterIntensity: Int = 100,
+        val brightness: Int = 0,
+        val contrast: Int = 0,
+        val saturation: Int = 100,
+        val temperature: Int = 0,
+        val tint: Int = 0,
+        val highlights: Int = 0,
+        val shadows: Int = 0,
+        val sharpness: Int = 0,
+        val fade: Int = 0,
+        val vignette: Int = 0,
+        val grain: Int = 0
+    )
+
+    private var labFilterIntensity: Int = 100 // 0..100
+    private var labBrightness: Int = 0        // -100..+100
+    private var labContrast: Int = 0          // -100..+100
+    private var labSaturation: Int = 100      // 0..200 (100 = neutral)
+    private var labTemperature: Int = 0       // -100..+100
+    private var labTint: Int = 0              // -100..+100
+    private var labHighlights: Int = 0        // -100..+100
+    private var labShadows: Int = 0           // -100..+100
+    private var labSharpness: Int = 0         // 0..100
+    private var labFade: Int = 0              // 0..100
+    private var labVignette: Int = 0          // 0..100
+    private var labGrain: Int = 0             // 0..100
+    private var activeFilterDialTab: FilterRecipeMatcher.DialTab = FilterRecipeMatcher.DialTab.BASE
+    private var activeDialControl: FilterRecipeMatcher.ControlId = FilterRecipeMatcher.ControlId.INTENSITY
+    private var guidedLookRecipeId: String? = null
+    private var lastUnlockedLookId: String? = null
+    private var lastMatchedLookName: String? = null
+    private var isUpdatingDialWheel: Boolean = false
+    private var activeSavedRecipeId: String? = null
+    private val savedFilterRecipes = mutableListOf<SavedFilterRecipe>()
+    private val savedFilterChips = mutableListOf<Pair<TextView, String>>()
+
     private val filterPresetOrder = mutableListOf(
         "normal",
-        "lut_rec709", "lut_flat_log", "lut_teal_orange", "lut_bleach_bypass",
-        "lut_anamorphic_cyan", "lut_matte_cinema", "lut_midnight_neon", "lut_warm_documentary", "lut_noir_cinema",
-        "golden_nostalgia", "velvia_landscape", "nordic_slate", "arctic_mist",
-        "classic_mono", "high_contrast_noir", "ilford_grain", "silver_gelatin", "antique_sepia",
-        "cinematic", "vintage", "bw", "cyberpunk", "hdr", "comic_book",
-        "portra_400", "fuji_400h", "teal_orange", "noir_contrast", "sunset_warmth",
-        "matrix_code", "pastel_dream", "nordic_blue", "super8_vintage"
+        "lut_teal_orange",
+        "portra_400",
+        "fuji_400h",
+        "lut_matte_cinema",
+        "nordic_slate",
+        "lut_midnight_neon",
+        "silver_gelatin"
     )
     private val arLensOrder = mutableListOf(
         "none", "mesh_contour", "cyberpunk_visor", "golden_crown", "scifi_hud", "comic_frame"
@@ -1521,7 +1609,6 @@ class MainActivity : AppCompatActivity() {
     )
     private var isLastActionCreative = false
     private var currentTextureEffectIndex = 0
-    private var isUpdatingEffectSwitches = false
     private var analysisFrameCounter = 0
     private var lastCapturedUri: Uri? = null
     private var lastCapturedMimeType: String? = null
@@ -1580,24 +1667,21 @@ class MainActivity : AppCompatActivity() {
         viewBinding.btnFilter.setOnClickListener {
             val isVisible = viewBinding.effectsStudioDrawer.root.visibility == View.VISIBLE
             if (isVisible) {
-                viewBinding.effectsStudioDrawer.root.visibility = View.GONE
-                isLastActionCreative = false
+                setEffectsDrawerVisible(false)
             } else {
                 viewBinding.proStudioDrawer.root.visibility = View.GONE
                 viewBinding.layoutGuideFloatingBar.visibility = View.GONE
-                viewBinding.effectsStudioDrawer.root.visibility = View.VISIBLE
+                setEffectsDrawerVisible(true)
                 selectCreativeCategory(currentCreativeTarget, fromUser = true)
             }
             window.decorView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
         }
         viewBinding.effectsStudioDrawer.btnCloseEffectsDrawer.setOnClickListener {
-            viewBinding.effectsStudioDrawer.root.visibility = View.GONE
-            isLastActionCreative = false
+            setEffectsDrawerVisible(false)
             window.decorView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
         }
         viewBinding.effectsStudioDrawer.effectsDrawerBackdrop.setOnClickListener {
-            viewBinding.effectsStudioDrawer.root.visibility = View.GONE
-            isLastActionCreative = false
+            setEffectsDrawerVisible(false)
             window.decorView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
         }
 
@@ -1606,8 +1690,7 @@ class MainActivity : AppCompatActivity() {
             val isVisible = viewBinding.layoutGuideFloatingBar.visibility == View.VISIBLE
             viewBinding.layoutGuideFloatingBar.visibility = if (isVisible) View.GONE else View.VISIBLE
             if (!isVisible) {
-                viewBinding.effectsStudioDrawer.root.visibility = View.GONE
-                isLastActionCreative = false
+                setEffectsDrawerVisible(false)
                 viewBinding.proStudioDrawer.root.visibility = View.GONE
             }
             window.decorView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
@@ -1630,11 +1713,9 @@ class MainActivity : AppCompatActivity() {
         viewBinding.btnQuickGridDiagonal.setOnClickListener { setGridMode(ProOverlayView.GridType.DIAGONAL_SYMMETRY) }
         viewBinding.btnQuickGridCinematic.setOnClickListener { setGridMode(ProOverlayView.GridType.CINEMATIC_239) }
 
-        // Creative Drawer Category Switcher Buttons (FILTERS, EFFECTS, ART, TOON — AR Lenses moved to AR LENS Camera Mode)
+        // Creative Studio 2-Pillar Switcher (FILTERS | EFFECTS)
         viewBinding.effectsStudioDrawer.btnCategoryFilters.setOnClickListener { selectCreativeCategory(CreativeTarget.FILTERS, fromUser = true) }
         viewBinding.effectsStudioDrawer.btnCategoryEffects.setOnClickListener { selectCreativeCategory(CreativeTarget.EFFECTS, fromUser = true) }
-        viewBinding.effectsStudioDrawer.btnCategoryArt.setOnClickListener { selectCreativeCategory(CreativeTarget.ART, fromUser = true) }
-        viewBinding.effectsStudioDrawer.btnCategoryToon.setOnClickListener { selectCreativeCategory(CreativeTarget.TOON, fromUser = true) }
 
         // Top Toolbar: Self-Timer Toggle (Photo Mode)
         viewBinding.btnTimer.setOnClickListener { cycleCountdownTimer() }
@@ -1650,8 +1731,7 @@ class MainActivity : AppCompatActivity() {
         viewBinding.proStudioDrawer.btnCleanView.setOnClickListener {
             toggleCleanScreen()
             viewBinding.proStudioDrawer.root.visibility = View.GONE
-            viewBinding.effectsStudioDrawer.root.visibility = View.GONE
-            isLastActionCreative = false
+            setEffectsDrawerVisible(false)
             viewBinding.layoutGuideFloatingBar.visibility = View.GONE
         }
 
@@ -1672,41 +1752,16 @@ class MainActivity : AppCompatActivity() {
         viewBinding.proStudioDrawer.tabCategoryOptics.setOnClickListener { selectShelfTab(ShelfCategory.OPTICS) }
         viewBinding.proStudioDrawer.tabCategoryAudio.setOnClickListener { selectShelfTab(ShelfCategory.AUDIO) }
 
-        // TAB 0: Looks, Filters (including Video Cinema LUTs), AR Lenses & Effects
+        // TAB 0: 8 Curated Base Filters + 12-Slider Pro Filter Lab & Offline Recipe Saver
         viewBinding.effectsStudioDrawer.btnFilterNormal.setOnClickListener { setFilterPreset("normal") }
-        viewBinding.effectsStudioDrawer.btnFilterLutRec709.setOnClickListener { setFilterPreset("lut_rec709") }
-        viewBinding.effectsStudioDrawer.btnFilterLutFlatLog.setOnClickListener { setFilterPreset("lut_flat_log") }
-        viewBinding.effectsStudioDrawer.btnFilterLutTealOrange.setOnClickListener { setFilterPreset("lut_teal_orange") }
-        viewBinding.effectsStudioDrawer.btnFilterLutBleachBypass.setOnClickListener { setFilterPreset("lut_bleach_bypass") }
-        viewBinding.effectsStudioDrawer.btnFilterLutAnamorphicCyan.setOnClickListener { setFilterPreset("lut_anamorphic_cyan") }
-        viewBinding.effectsStudioDrawer.btnFilterLutMatteCinema.setOnClickListener { setFilterPreset("lut_matte_cinema") }
-        viewBinding.effectsStudioDrawer.btnFilterLutMidnightNeon.setOnClickListener { setFilterPreset("lut_midnight_neon") }
-        viewBinding.effectsStudioDrawer.btnFilterLutWarmDoc.setOnClickListener { setFilterPreset("lut_warm_documentary") }
-        viewBinding.effectsStudioDrawer.btnFilterLutNoirCinema.setOnClickListener { setFilterPreset("lut_noir_cinema") }
-        viewBinding.effectsStudioDrawer.btnFilterGoldenNostalgia.setOnClickListener { setFilterPreset("golden_nostalgia") }
-        viewBinding.effectsStudioDrawer.btnFilterVelvia.setOnClickListener { setFilterPreset("velvia_landscape") }
-        viewBinding.effectsStudioDrawer.btnFilterNordicSlate.setOnClickListener { setFilterPreset("nordic_slate") }
-        viewBinding.effectsStudioDrawer.btnFilterArcticMist.setOnClickListener { setFilterPreset("arctic_mist") }
-        viewBinding.effectsStudioDrawer.btnFilterClassicMono.setOnClickListener { setFilterPreset("classic_mono") }
-        viewBinding.effectsStudioDrawer.btnFilterNoir.setOnClickListener { setFilterPreset("high_contrast_noir") }
-        viewBinding.effectsStudioDrawer.btnFilterIlfordGrain.setOnClickListener { setFilterPreset("ilford_grain") }
-        viewBinding.effectsStudioDrawer.btnFilterSilverGelatin.setOnClickListener { setFilterPreset("silver_gelatin") }
-        viewBinding.effectsStudioDrawer.btnFilterAntiqueSepia.setOnClickListener { setFilterPreset("antique_sepia") }
-        viewBinding.effectsStudioDrawer.btnFilterCinematic.setOnClickListener { setFilterPreset("cinematic") }
-        viewBinding.effectsStudioDrawer.btnFilterVintage.setOnClickListener { setFilterPreset("vintage") }
-        viewBinding.effectsStudioDrawer.btnFilterBW.setOnClickListener { setFilterPreset("bw") }
-        viewBinding.effectsStudioDrawer.btnFilterCyber.setOnClickListener { setFilterPreset("cyberpunk") }
-        viewBinding.effectsStudioDrawer.btnFilterHDR.setOnClickListener { setFilterPreset("hdr") }
-        viewBinding.effectsStudioDrawer.btnFilterComicBook.setOnClickListener { setFilterPreset("comic_book") }
-        viewBinding.effectsStudioDrawer.btnFilterPortra400.setOnClickListener { setFilterPreset("portra_400") }
-        viewBinding.effectsStudioDrawer.btnFilterFuji400h.setOnClickListener { setFilterPreset("fuji_400h") }
-        viewBinding.effectsStudioDrawer.btnFilterTealOrange.setOnClickListener { setFilterPreset("teal_orange") }
-        viewBinding.effectsStudioDrawer.btnFilterNoirContrast.setOnClickListener { setFilterPreset("noir_contrast") }
-        viewBinding.effectsStudioDrawer.btnFilterSunsetWarmth.setOnClickListener { setFilterPreset("sunset_warmth") }
-        viewBinding.effectsStudioDrawer.btnFilterMatrixCode.setOnClickListener { setFilterPreset("matrix_code") }
-        viewBinding.effectsStudioDrawer.btnFilterPastelDream.setOnClickListener { setFilterPreset("pastel_dream") }
-        viewBinding.effectsStudioDrawer.btnFilterNordicBlue.setOnClickListener { setFilterPreset("nordic_blue") }
-        viewBinding.effectsStudioDrawer.btnFilterSuper8Vintage.setOnClickListener { setFilterPreset("super8_vintage") }
+        viewBinding.effectsStudioDrawer.btnFilterCinema.setOnClickListener { setFilterPreset("lut_teal_orange") }
+        viewBinding.effectsStudioDrawer.btnFilterPortrait.setOnClickListener { setFilterPreset("portra_400") }
+        viewBinding.effectsStudioDrawer.btnFilterPastel.setOnClickListener { setFilterPreset("fuji_400h") }
+        viewBinding.effectsStudioDrawer.btnFilterVintage.setOnClickListener { setFilterPreset("lut_matte_cinema") }
+        viewBinding.effectsStudioDrawer.btnFilterMoody.setOnClickListener { setFilterPreset("nordic_slate") }
+        viewBinding.effectsStudioDrawer.btnFilterNeon.setOnClickListener { setFilterPreset("lut_midnight_neon") }
+        viewBinding.effectsStudioDrawer.btnFilterMono.setOnClickListener { setFilterPreset("silver_gelatin") }
+        setupProFilterLabControls()
 
         viewBinding.arLensModeDock.btnArNone.setOnClickListener { setArLens("none") }
         viewBinding.arLensModeDock.btnArMesh.setOnClickListener { setArLens("mesh_contour") }
@@ -1720,121 +1775,7 @@ class MainActivity : AppCompatActivity() {
         viewBinding.arLensModeDock.btnArCalibrate.setOnClickListener { toggleArCalibrationDrawer() }
         viewBinding.arLensModeDock.btnArBatch.setOnClickListener { toggleArBatchMode() }
 
-        viewBinding.effectsStudioDrawer.btnEffectOff.setOnClickListener { setShootingEffect("none") }
-        viewBinding.effectsStudioDrawer.btnArtOff.setOnClickListener { setShootingEffect("none") }
-        viewBinding.effectsStudioDrawer.btnToonOff.setOnClickListener { setShootingEffect("none") }
-        viewBinding.effectsStudioDrawer.btnEffectBokeh.setOnClickListener { setShootingEffect("portrait_bokeh") }
-        viewBinding.effectsStudioDrawer.btnEffectLongExp.setOnClickListener { setShootingEffect("long_exposure") }
-        viewBinding.effectsStudioDrawer.btnEffectLightPaint.setOnClickListener { setShootingEffect("light_painting") }
-        viewBinding.effectsStudioDrawer.btnEffectStarTrails.setOnClickListener { setShootingEffect("star_trails") }
-        viewBinding.effectsStudioDrawer.btnEffectNightSight.setOnClickListener { setShootingEffect("night_sight") }
-        viewBinding.effectsStudioDrawer.btnEffectMacro.setOnClickListener { setShootingEffect("macro_focus") }
-        viewBinding.effectsStudioDrawer.btnEffectTiltShift.setOnClickListener { setShootingEffect("tilt_shift") }
-        viewBinding.effectsStudioDrawer.btnEffectDoubleExp.setOnClickListener { setShootingEffect("double_exposure") }
-        viewBinding.effectsStudioDrawer.btnEffectPanorama.setOnClickListener { setShootingEffect("panorama") }
-        viewBinding.effectsStudioDrawer.btnEffectFilmGrain.setOnClickListener { setShootingEffect("film_grain") }
-        viewBinding.effectsStudioDrawer.btnEffectHalation.setOnClickListener { setShootingEffect("soft_halation") }
-        viewBinding.effectsStudioDrawer.btnEffectVignette.setOnClickListener { setShootingEffect("vignette") }
-        viewBinding.effectsStudioDrawer.btnEffectVideoBokeh.setOnClickListener { setShootingEffect("video_bokeh") }
-        viewBinding.effectsStudioDrawer.btnEffectSlowMotion.setOnClickListener { setShootingEffect("slow_motion_120_240") }
-        viewBinding.effectsStudioDrawer.btnEffectTimeLapse.setOnClickListener { setShootingEffect("time_lapse") }
-        viewBinding.effectsStudioDrawer.btnEffectHyperlapse.setOnClickListener { setShootingEffect("hyperlapse") }
-        viewBinding.effectsStudioDrawer.btnEffectAnamorphicFlare.setOnClickListener { setShootingEffect("anamorphic_flare") }
-        viewBinding.effectsStudioDrawer.btnEffectDollyZoom.setOnClickListener { setShootingEffect("dolly_zoom") }
-        viewBinding.effectsStudioDrawer.btnEffectMotionBlur.setOnClickListener { setShootingEffect("motion_blur") }
-        viewBinding.effectsStudioDrawer.btnEffectHorizonLock.setOnClickListener { setShootingEffect("action_stabilization") }
-        viewBinding.effectsStudioDrawer.btnEffectSuper8.setOnClickListener { setShootingEffect("vintage_super8") }
-        viewBinding.effectsStudioDrawer.btnEffectOilCanvas.setOnClickListener { setShootingEffect("oil_canvas") }
-        viewBinding.effectsStudioDrawer.btnEffectCharcoalSketch.setOnClickListener { setShootingEffect("charcoal_sketch") }
-        viewBinding.effectsStudioDrawer.btnEffectWatercolorWash.setOnClickListener { setShootingEffect("watercolor_wash") }
-        viewBinding.effectsStudioDrawer.btnEffectInkLine.setOnClickListener { setShootingEffect("ink_and_line") }
-        viewBinding.effectsStudioDrawer.btnEffectPastelChalk.setOnClickListener { setShootingEffect("pastel_chalk") }
-        viewBinding.effectsStudioDrawer.btnEffectHalftonePrint.setOnClickListener { setShootingEffect("halftone_print") }
-        viewBinding.effectsStudioDrawer.btnEffectCyanotype.setOnClickListener { setShootingEffect("cyanotype") }
-        viewBinding.effectsStudioDrawer.btnEffectWoodcut.setOnClickListener { setShootingEffect("woodcut_engraving") }
-        viewBinding.effectsStudioDrawer.btnEffectLithograph.setOnClickListener { setShootingEffect("lithograph") }
-        viewBinding.effectsStudioDrawer.btnEffectPrism.setOnClickListener { setShootingEffect("prism_refraction") }
-        viewBinding.effectsStudioDrawer.btnEffectKaleidoscope.setOnClickListener { setShootingEffect("kaleidoscope") }
-        viewBinding.effectsStudioDrawer.btnEffectSolarize.setOnClickListener { setShootingEffect("solarize") }
-        viewBinding.effectsStudioDrawer.btnEffectFilm16mm.setOnClickListener { setShootingEffect("film_16mm") }
-        viewBinding.effectsStudioDrawer.btnEffectVhsTape.setOnClickListener { setShootingEffect("vhs_tape") }
-        viewBinding.effectsStudioDrawer.btnEffectCrtMonitor.setOnClickListener { setShootingEffect("crt_monitor") }
-        viewBinding.effectsStudioDrawer.btnEffectStopMotion.setOnClickListener { setShootingEffect("stop_motion") }
-        viewBinding.effectsStudioDrawer.btnEffectNeonEdge.setOnClickListener { setShootingEffect("neon_edge") }
-        viewBinding.effectsStudioDrawer.btnEffectNoirNovel.setOnClickListener { setShootingEffect("noir_graphic_novel") }
-        viewBinding.effectsStudioDrawer.btnEffectThermalVision.setOnClickListener { setShootingEffect("thermal_vision") }
-        viewBinding.effectsStudioDrawer.btnEffectCelShaded.setOnClickListener { setShootingEffect("cel_shaded_studio") }
-        viewBinding.effectsStudioDrawer.btnEffectGraphicNoir.setOnClickListener { setShootingEffect("graphic_novel_noir") }
-        viewBinding.effectsStudioDrawer.btnEffectMangaInk.setOnClickListener { setShootingEffect("manga_ink") }
-        viewBinding.effectsStudioDrawer.btnEffectPopArt.setOnClickListener { setShootingEffect("pop_art_print") }
-        viewBinding.effectsStudioDrawer.btnEffectLineArt.setOnClickListener { setShootingEffect("line_art_minimalist") }
-        viewBinding.effectsStudioDrawer.btnEffectLigneClaire.setOnClickListener { setShootingEffect("ligne_claire") }
-        viewBinding.effectsStudioDrawer.btnEffectClayVinyl.setOnClickListener { setShootingEffect("clay_vinyl_3d") }
-
-        viewBinding.effectsStudioDrawer.switchFilmGrain.setOnCheckedChangeListener { _, isChecked ->
-            viewBinding.proOverlayView.enableFilmGrain = isChecked
-            if (!isUpdatingEffectSwitches) {
-                currentCreativeTarget = CreativeTarget.EFFECTS
-                isLastActionCreative = true
-                if (isChecked) {
-                    currentShootingEffect = "film_grain"
-                    viewBinding.proOverlayView.activeShootingEffect = "film_grain"
-                    isUpdatingEffectSwitches = true
-                    viewBinding.effectsStudioDrawer.switchCineFlare.isChecked = false
-                    viewBinding.proOverlayView.enableCineFlare = false
-                    isUpdatingEffectSwitches = false
-                } else if (currentShootingEffect == "film_grain") {
-                    currentShootingEffect = "none"
-                    viewBinding.proOverlayView.activeShootingEffect = "none"
-                }
-                syncAllStateToOpenGLProcessor()
-                if (!isStylizedLiveEffect(currentShootingEffect) && !isComicFilterPreset(currentFilterName)) {
-                    viewBinding.proOverlayView.updateProcessedEffectBitmap(null)
-                }
-                updateShootingEffectButtons()
-                updateEffectIntensityVisibility()
-                updateCreativeStatusUI()
-                syncStylizeLoopState()
-                showHudNotice("35mm Film Grain ${if (isChecked) "ON" else "OFF"}")
-            }
-        }
-        viewBinding.effectsStudioDrawer.switchDateStamp.setOnCheckedChangeListener { _, isChecked ->
-            viewBinding.proOverlayView.enableDateStamp = isChecked
-            syncOverlayToVideoProcessor()
-            if (!isUpdatingEffectSwitches) {
-                currentCreativeTarget = CreativeTarget.EFFECTS
-                isLastActionCreative = true
-                updateCreativeStatusUI()
-                showHudNotice("Retro Date Stamp ${if (isChecked) "ON" else "OFF"}")
-            }
-        }
-        viewBinding.effectsStudioDrawer.switchCineFlare.setOnCheckedChangeListener { _, isChecked ->
-            viewBinding.proOverlayView.enableCineFlare = isChecked
-            if (!isUpdatingEffectSwitches) {
-                currentCreativeTarget = CreativeTarget.EFFECTS
-                isLastActionCreative = true
-                if (isChecked) {
-                    currentShootingEffect = "anamorphic_flare"
-                    viewBinding.proOverlayView.activeShootingEffect = "anamorphic_flare"
-                    isUpdatingEffectSwitches = true
-                    viewBinding.effectsStudioDrawer.switchFilmGrain.isChecked = false
-                    viewBinding.proOverlayView.enableFilmGrain = false
-                    isUpdatingEffectSwitches = false
-                } else if (currentShootingEffect == "anamorphic_flare") {
-                    currentShootingEffect = "none"
-                    viewBinding.proOverlayView.activeShootingEffect = "none"
-                }
-                syncAllStateToOpenGLProcessor()
-                if (!isStylizedLiveEffect(currentShootingEffect) && !isComicFilterPreset(currentFilterName)) {
-                    viewBinding.proOverlayView.updateProcessedEffectBitmap(null)
-                }
-                updateShootingEffectButtons()
-                updateEffectIntensityVisibility()
-                updateCreativeStatusUI()
-                syncStylizeLoopState()
-                showHudNotice("Anamorphic Flare ${if (isChecked) "ON" else "OFF"}")
-            }
-        }
+        setupEffectsDialDockControls()
 
         // TAB 1: Framing Grids Symmetrical Buttons
         viewBinding.proStudioDrawer.btnGridOff.setOnClickListener { setGridMode(ProOverlayView.GridType.NONE) }
@@ -3987,27 +3928,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun updateArtStripModeOrder() {
-        val container = viewBinding.effectsStudioDrawer.layoutArtContainer
-        val picGroup = viewBinding.effectsStudioDrawer.layoutPictureArtGroup
-        val vidGroup = viewBinding.effectsStudioDrawer.layoutVideoArtGroup
-        val isVideoMode = (cameraMode == CameraMode.VIDEO || cameraMode == CameraMode.SLOW_MO)
-        container.removeView(picGroup)
-        container.removeView(vidGroup)
-        if (isVideoMode) {
-            container.addView(vidGroup)
-            container.addView(picGroup)
-        } else {
-            container.addView(picGroup)
-            container.addView(vidGroup)
-        }
-    }
-
-    private fun updateEffectIntensityVisibility() {
-        val showIntensity = (currentShootingEffect != "none") || isComicFilterPreset(currentFilterName)
-        viewBinding.effectsStudioDrawer.layoutEffectIntensity.visibility = if (showIntensity) View.VISIBLE else View.GONE
-    }
-
     private fun selectCreativeCategory(target: CreativeTarget, fromUser: Boolean = true) {
         currentCreativeTarget = target
         if (fromUser) {
@@ -4016,8 +3936,6 @@ class MainActivity : AppCompatActivity() {
 
         val isFilter = target == CreativeTarget.FILTERS
         val isEffect = target == CreativeTarget.EFFECTS
-        val isArt = target == CreativeTarget.ART
-        val isToon = target == CreativeTarget.TOON
 
         viewBinding.effectsStudioDrawer.btnCategoryFilters.setBackgroundResource(if (isFilter) R.drawable.bg_cinema_button_active else R.drawable.bg_cinema_button_inactive)
         viewBinding.effectsStudioDrawer.btnCategoryFilters.setTextColor(Color.parseColor(if (isFilter) "#0F172A" else "#94A3B8"))
@@ -4025,108 +3943,93 @@ class MainActivity : AppCompatActivity() {
         viewBinding.effectsStudioDrawer.btnCategoryEffects.setBackgroundResource(if (isEffect) R.drawable.bg_cinema_button_active else R.drawable.bg_cinema_button_inactive)
         viewBinding.effectsStudioDrawer.btnCategoryEffects.setTextColor(Color.parseColor(if (isEffect) "#0F172A" else "#94A3B8"))
 
-        viewBinding.effectsStudioDrawer.btnCategoryArt.setBackgroundResource(if (isArt) R.drawable.bg_cinema_button_active else R.drawable.bg_cinema_button_inactive)
-        viewBinding.effectsStudioDrawer.btnCategoryArt.setTextColor(Color.parseColor(if (isArt) "#0F172A" else "#94A3B8"))
+        viewBinding.effectsStudioDrawer.layoutFilterDialDock.visibility = if (isFilter) View.VISIBLE else View.GONE
+        viewBinding.effectsStudioDrawer.layoutEffectsDialDock.visibility = if (isEffect) View.VISIBLE else View.GONE
 
-        viewBinding.effectsStudioDrawer.btnCategoryToon.setBackgroundResource(if (isToon) R.drawable.bg_cinema_button_active else R.drawable.bg_cinema_button_inactive)
-        viewBinding.effectsStudioDrawer.btnCategoryToon.setTextColor(Color.parseColor(if (isToon) "#0F172A" else "#94A3B8"))
-
-        val activeTabBtn = when (target) {
-            CreativeTarget.FILTERS -> viewBinding.effectsStudioDrawer.btnCategoryFilters
-            CreativeTarget.EFFECTS -> viewBinding.effectsStudioDrawer.btnCategoryEffects
-            CreativeTarget.ART -> viewBinding.effectsStudioDrawer.btnCategoryArt
-            CreativeTarget.TOON -> viewBinding.effectsStudioDrawer.btnCategoryToon
-        }
-        scrollChipIntoView(viewBinding.effectsStudioDrawer.scrollEffectsCategories, activeTabBtn)
-
-        viewBinding.effectsStudioDrawer.scrollFiltersStrip.visibility = if (isFilter) View.VISIBLE else View.GONE
-        viewBinding.effectsStudioDrawer.scrollEffectsStrip.visibility = if (isEffect) View.VISIBLE else View.GONE
-        viewBinding.effectsStudioDrawer.scrollArtStrip.visibility = if (isArt) View.VISIBLE else View.GONE
-        viewBinding.effectsStudioDrawer.scrollToonStrip.visibility = if (isToon) View.VISIBLE else View.GONE
+        syncBottomChromeForFilterDock()
 
         when (target) {
-            CreativeTarget.FILTERS -> updateFilterButtons(currentFilterName)
-            CreativeTarget.EFFECTS -> updateShootingEffectButtons()
-            CreativeTarget.ART -> {
-                updateArtStripModeOrder()
-                updateArtEffectButtons()
+            CreativeTarget.FILTERS -> {
+                updateFilterButtons(activeSavedRecipeId ?: currentFilterName)
+                refreshFilterDialDockUI(syncWheelValue = true)
             }
-            CreativeTarget.TOON -> updateToonEffectButtons()
+            CreativeTarget.EFFECTS -> {
+                rebuildEffectCategoryChips()
+                refreshEffectsDialDockUI(syncWheelValue = true)
+            }
         }
 
-        updateEffectIntensityVisibility()
         updateCreativeStatusUI()
     }
 
-    private fun getShootingEffectLabel(effectId: String): String = when (effectId) {
-        "portrait_bokeh" -> "PORTRAIT BOKEH"
-        "long_exposure" -> "LONG EXPOSURE"
-        "light_painting" -> "LIGHT PAINTING"
-        "star_trails" -> "STAR TRAILS"
-        "night_sight" -> "NIGHT SIGHT"
-        "macro_focus" -> "MACRO FOCUS"
-        "tilt_shift" -> "TILT-SHIFT"
-        "double_exposure" -> "DOUBLE EXPOSURE"
-        "panorama" -> "TINY PLANET"
-        "film_grain" -> "35MM FILM GRAIN"
-        "soft_halation" -> "SOFT HALATION"
-        "vignette" -> "VIGNETTE"
-        "video_bokeh" -> "VIDEO BOKEH"
-        "slow_motion_120_240" -> "SLOW-MO 240FPS"
-        "time_lapse" -> "TIME-LAPSE"
-        "hyperlapse" -> "HYPERLAPSE"
-        "anamorphic_flare" -> "ANAMORPHIC FLARE"
-        "dolly_zoom" -> "DOLLY ZOOM"
-        "motion_blur" -> "MOTION BLUR"
-        "action_stabilization" -> "HORIZON LOCK"
-        "vintage_super8", "super8_film" -> "8MM RETRO FILM"
-        "oil_canvas" -> "OIL CANVAS"
-        "charcoal_sketch" -> "CHARCOAL SKETCH"
-        "watercolor_wash" -> "WATERCOLOR WASH"
-        "ink_and_line" -> "INK & LINE"
-        "pastel_chalk" -> "PASTEL CHALK"
-        "halftone_print" -> "HALFTONE PRINT"
-        "cyanotype" -> "CYANOTYPE"
-        "woodcut_engraving" -> "WOODCUT ENGRAVING"
-        "lithograph" -> "LITHOGRAPH"
-        "prism_refraction" -> "PRISM REFRACTION"
-        "kaleidoscope" -> "KALEIDOSCOPE"
-        "solarize" -> "SOLARIZE (SABATTIER)"
-        "film_16mm" -> "16MM DOCUMENTARY"
-        "vhs_tape" -> "VHS TAPE (1990S)"
-        "crt_monitor" -> "CRT MONITOR"
-        "stop_motion" -> "STOP-MOTION FRAME"
-        "neon_edge" -> "NEON EDGE"
-        "noir_graphic_novel" -> "NOIR GRAPHIC NOVEL"
-        "thermal_vision" -> "THERMAL VISION"
-        "cel_shaded_studio" -> "CEL-SHADED STUDIO"
-        "graphic_novel_noir" -> "GRAPHIC NOVEL (NOIR)"
-        "manga_ink" -> "MANGA INK"
-        "pop_art_print" -> "POP-ART PRINT"
-        "line_art_minimalist" -> "LINE ART (MINIMAL)"
-        "ligne_claire" -> "LIGNE CLAIRE"
-        "clay_vinyl_3d" -> "3D CLAY / VINYL"
-        else -> "OFF"
+    private fun getShootingEffectLabel(effectId: String): String {
+        EffectStudioEngine.findById(effectId)?.let { return it.label }
+        return when (effectId) {
+            "portrait_bokeh" -> "PORTRAIT BOKEH"
+            "long_exposure" -> "LONG EXPOSURE"
+            "light_painting" -> "LIGHT PAINTING"
+            "star_trails" -> "STAR TRAILS"
+            "night_sight" -> "NIGHT SIGHT"
+            "macro_focus" -> "MACRO FOCUS"
+            "tilt_shift" -> "TILT-SHIFT"
+            "double_exposure" -> "DOUBLE EXPOSURE"
+            "panorama" -> "TINY PLANET"
+            "film_grain" -> "35MM FILM GRAIN"
+            "soft_halation" -> "HALATION"
+            "vignette" -> "VIGNETTE"
+            "video_bokeh" -> "VIDEO BOKEH"
+            "slow_motion_120_240" -> "SLOW-MO 240FPS"
+            "time_lapse" -> "TIME-LAPSE"
+            "hyperlapse" -> "HYPERLAPSE"
+            "anamorphic_flare" -> "CINE FLARE"
+            "dolly_zoom" -> "DOLLY ZOOM"
+            "motion_blur" -> "MOTION BLUR"
+            "action_stabilization" -> "HORIZON LOCK"
+            "vintage_super8", "super8_film" -> "SUPER 8MM"
+            "oil_canvas" -> "OIL / WATER"
+            "charcoal_sketch" -> "SKETCH"
+            "watercolor_wash" -> "WATERCOLOR"
+            "ink_and_line" -> "INK & LINE"
+            "pastel_chalk" -> "PASTEL CHALK"
+            "halftone_print" -> "HALFTONE PRINT"
+            "cyanotype" -> "CYANOTYPE"
+            "woodcut_engraving" -> "WOODCUT PRINT"
+            "lithograph" -> "LITHOGRAPH"
+            "prism_refraction" -> "PRISM"
+            "kaleidoscope" -> "KALEIDOSCOPE"
+            "solarize" -> "SOLARIZE"
+            "film_16mm" -> "16MM DOCU"
+            "vhs_tape" -> "VHS 90S"
+            "crt_monitor" -> "CRT TV"
+            "stop_motion" -> "STOP-MOTION"
+            "neon_edge" -> "NEON RIM"
+            "noir_graphic_novel" -> "NOIR COMIC"
+            "thermal_vision" -> "THERMAL IR"
+            "cel_shaded_studio" -> "CEL TOON"
+            "graphic_novel_noir" -> "GRAPHIC NOIR"
+            "manga_ink" -> "MANGA / POP"
+            "pop_art_print" -> "POP-ART"
+            "line_art_minimalist" -> "LINE ART"
+            "ligne_claire" -> "LIGNE CLAIRE"
+            "clay_vinyl_3d" -> "3D CLAY"
+            else -> "OFF"
+        }
     }
 
     private fun getFilterDisplayLabel(presetId: String): String {
+        val saved = savedFilterRecipes.find { it.id == presetId }
+        if (saved != null && saved.name.isNotBlank()) return "★ ${saved.name.uppercase(Locale.ROOT)}"
         val custom = injectedCustomFilters.find { it.id == presetId }
         if (custom != null && custom.name.isNotBlank()) return custom.name.uppercase(Locale.ROOT)
         return when (presetId.lowercase(Locale.ROOT)) {
-            "normal" -> "NORMAL"
-            "lut_rec709", "filter_lut_rec709" -> "REC.709"
-            "lut_flat_log", "filter_lut_flat_log" -> "FLAT LOG"
-            "lut_teal_orange", "filter_lut_blockbuster_teal_orange" -> "LUT TEAL & ORANGE"
-            "lut_bleach_bypass", "filter_lut_bleach_bypass" -> "BLEACH BYPASS"
-            "lut_anamorphic_cyan", "filter_lut_anamorphic_cyan" -> "ANAMORPHIC CYAN"
-            "lut_matte_cinema", "filter_lut_matte_cinema" -> "MATTE CINEMA"
-            "lut_midnight_neon", "filter_lut_midnight_neon" -> "MIDNIGHT NEON"
-            "lut_warm_documentary", "filter_lut_warm_documentary" -> "WARM DOCU"
-            "lut_noir_cinema", "filter_lut_noir_cinema" -> "NOIR CINEMA"
-            "cinematic" -> "CINEMA"
-            "bw", "black_and_white", "mono" -> "MONO B&W"
-            "hdr" -> "VIVID HDR"
-            "super8_vintage", "filter_super8_retro" -> "SUPER 8 RETRO"
+            "normal" -> "NATURAL"
+            "lut_teal_orange", "filter_lut_blockbuster_teal_orange", "teal_orange", "cinematic" -> "CINEMA"
+            "portra_400", "filter_portra_400" -> "PORTRAIT"
+            "fuji_400h", "filter_fuji_400h" -> "PASTEL"
+            "lut_matte_cinema", "filter_lut_matte_cinema", "vintage" -> "VINTAGE"
+            "nordic_slate", "filter_nordic_slate", "nordic_blue" -> "MOODY"
+            "lut_midnight_neon", "filter_lut_midnight_neon", "cyberpunk", "cyber" -> "NEON"
+            "silver_gelatin", "filter_silver_gelatin", "bw", "black_and_white", "mono", "classic_mono", "ilford_grain" -> "MONO B&W"
             else -> presetId.removePrefix("filter_").replace("_", " ").uppercase(Locale.ROOT)
         }
     }
@@ -4134,53 +4037,24 @@ class MainActivity : AppCompatActivity() {
     private fun updateCreativeStatusUI() {
         val statusText = when (currentCreativeTarget) {
             CreativeTarget.FILTERS -> {
+                val activeId = activeSavedRecipeId ?: currentFilterName
                 val total = (filterPresetOrder.size - 1).coerceAtLeast(1)
-                val idx = filterPresetOrder.indexOf(currentFilterName)
-                val label = getFilterDisplayLabel(currentFilterName)
-                if (idx > 0) "FILTER: $label ($idx/$total)" else "FILTER: NORMAL (0/$total)"
-            }
-            CreativeTarget.ART -> {
-                val artList = getModeOrderedArtEffects()
-                val total = (artList.size - 1).coerceAtLeast(1)
-                val idx = artList.indexOf(currentShootingEffect)
-                if (idx > 0) {
-                    "ART: ${getShootingEffectLabel(currentShootingEffect)} ($idx/$total)"
-                } else if (currentShootingEffect != "none") {
-                    "ART: OFF · ACTIVE: ${getShootingEffectLabel(currentShootingEffect)}"
-                } else {
-                    "ART: OFF (0/$total)"
-                }
-            }
-            CreativeTarget.TOON -> {
-                val total = (toonStyleOrder.size - 1).coerceAtLeast(1)
-                val idx = toonStyleOrder.indexOf(currentShootingEffect)
-                if (idx > 0) {
-                    "TOON: ${getShootingEffectLabel(currentShootingEffect)} ($idx/$total)"
-                } else if (currentShootingEffect != "none") {
-                    "TOON: OFF · ACTIVE: ${getShootingEffectLabel(currentShootingEffect)}"
-                } else {
-                    "TOON: OFF (0/$total)"
-                }
+                val idx = filterPresetOrder.indexOf(activeId)
+                val label = getFilterDisplayLabel(activeId)
+                val tunedTag = if (hasNonNeutralFilterLab()) " · TUNED" else ""
+                if (idx > 0) "FILTER: $label$tunedTag ($idx/$total)" else "FILTER: $label$tunedTag"
             }
             CreativeTarget.EFFECTS -> {
-                val modeList = getModeFilteredShootingEffects()
-                val total = (modeList.size - 1).coerceAtLeast(1)
-                val idx = modeList.indexOf(currentShootingEffect)
-                if (idx > 0 && !artEffectIds.contains(currentShootingEffect) && !toonEffectIds.contains(currentShootingEffect)) {
-                    "EFFECT: ${getShootingEffectLabel(currentShootingEffect)} ($idx/$total)"
-                } else if (artEffectIds.contains(currentShootingEffect) || toonEffectIds.contains(currentShootingEffect)) {
-                    "EFFECT: OFF · ACTIVE: ${getShootingEffectLabel(currentShootingEffect)}"
+                val maxSlots = EffectStudioEngine.maxActiveSlotsForMode(cameraMode.name)
+                val activeLabels = mutableListOf<String>()
+                if (activeStyleEffectId != "none") activeLabels.add(getShootingEffectLabel(activeStyleEffectId))
+                if (activeAtmosEffectId != "none") activeLabels.add(getShootingEffectLabel(activeAtmosEffectId))
+                if (activeBeautyEffectId != "none") activeLabels.add(getShootingEffectLabel(activeBeautyEffectId))
+                val modeTag = if (cameraMode == CameraMode.VIDEO) " VID" else if (cameraMode == CameraMode.SLOW_MO) " SLO" else ""
+                if (activeLabels.isEmpty()) {
+                    "EFFECTS: OFF (0/$maxSlots$modeTag)"
                 } else {
-                    val g = viewBinding.proOverlayView.enableFilmGrain
-                    val d = viewBinding.proOverlayView.enableDateStamp
-                    val f = viewBinding.proOverlayView.enableCineFlare
-                    when {
-                        g && d && f -> "EFFECT: CINEMA COMBO"
-                        g -> "EFFECT: 35MM GRAIN"
-                        d -> "EFFECT: 90S STAMP"
-                        f -> "EFFECT: CINE FLARE"
-                        else -> "EFFECT: OFF (0/$total)"
-                    }
+                    "FX (${activeLabels.size}/$maxSlots$modeTag): ${activeLabels.joinToString(" + ")}"
                 }
             }
         }
@@ -4248,6 +4122,21 @@ class MainActivity : AppCompatActivity() {
         else -> false
     }
 
+    private fun hasNonNeutralFilterLab(): Boolean {
+        return labBrightness != 0 ||
+            labContrast != 0 ||
+            labSaturation != 100 ||
+            labTemperature != 0 ||
+            labTint != 0 ||
+            labHighlights != 0 ||
+            labShadows != 0 ||
+            labSharpness != 0 ||
+            labFade != 0 ||
+            labVignette != 0 ||
+            labGrain != 0 ||
+            (currentFilterName != "normal" && labFilterIntensity != 100)
+    }
+
     private fun syncAllStateToOpenGLProcessor() {
         val proc = openGLProcessor ?: return
         if (::filterManager.isInitialized) {
@@ -4259,21 +4148,56 @@ class MainActivity : AppCompatActivity() {
         } else {
             proc.setCustomFilterParams(false, 0, 0, 0, false)
         }
-        // Upload exact 20-float ColorMatrix so all 34 presets + Custom Filters (including sepia, tint & partial grayscale) match Photo 1:1
         val exactMatrix = if (currentFilterName == "normal" || isComicFilterPreset(currentFilterName)) {
             null
         } else {
             buildActiveColorMatrix(includeEffectColorLook = false, includeLiveSliders = false).array
         }
         proc.setExactColorMatrix(exactMatrix)
+        proc.setFilterLabParams(
+            baseFilterId = currentFilterName,
+            filterIntensity = labFilterIntensity,
+            brightness = labBrightness,
+            contrast = labContrast,
+            saturation = labSaturation,
+            temperature = labTemperature,
+            tint = labTint,
+            highlights = labHighlights,
+            shadows = labShadows,
+            sharpness = labSharpness,
+            fade = labFade,
+            vignette = labVignette,
+            grain = labGrain
+        )
         proc.setDeSqueezeFactor(parseDeSqueezeFactor(currentDeSqueeze))
         proc.setHorizonLockRoll(if (currentShootingEffect == "action_stabilization" || currentShootingEffect == "hyperlapse") smoothRollDeg else 0f)
-        proc.setShootingEffect(currentShootingEffect)
-        proc.setEffectIntensity(currentShootingEffect, (activeEffectIntensity * 100f).toInt().coerceIn(0, 100))
+        val styleNorm = if (activeStyleEffectId != "none") {
+            EffectStudioEngine.normalizeParams(activeStyleEffectId, getEffectParamsArray(activeStyleEffectId))
+        } else floatArrayOf(activeEffectIntensity, 0.5f, 0.5f, 0.5f)
+        val atmosCode = EffectStudioEngine.findById(activeAtmosEffectId)?.gpuCode ?: 0
+        val atmosNorm = if (activeAtmosEffectId != "none") {
+            EffectStudioEngine.normalizeParams(activeAtmosEffectId, getEffectParamsArray(activeAtmosEffectId))
+        } else floatArrayOf(0f, 0.5f, 0.5f, 0.5f)
+        val beautyCode = EffectStudioEngine.findById(activeBeautyEffectId)?.gpuCode ?: 0
+        val beautyNorm = if (activeBeautyEffectId != "none") {
+            EffectStudioEngine.normalizeParams(activeBeautyEffectId, getEffectParamsArray(activeBeautyEffectId))
+        } else floatArrayOf(0f, 0.5f, 0.5f, 0.5f)
+        proc.setStackedEffects(
+            styleId = activeStyleEffectId,
+            styleNorm = styleNorm,
+            atmosCode = atmosCode,
+            atmosNorm = atmosNorm,
+            beautyCode = beautyCode,
+            beautyNorm = beautyNorm
+        )
+        proc.setVideoThermalFlags(
+            isVideo = (cameraMode == CameraMode.VIDEO || cameraMode == CameraMode.SLOW_MO),
+            thermalScale = currentThermalEffectScale()
+        )
         proc.setAdjustments(
-            viewBinding.proOverlayView.liveBrightnessPercent,
-            viewBinding.proOverlayView.liveContrastPercent,
-            viewBinding.proOverlayView.liveSaturationPercent
+            labBrightness,
+            labContrast,
+            labSaturation - 100
         )
         proc.setNightBoost(cameraMode == CameraMode.NIGHT || currentShootingEffect == "night_sight")
         proc.setComicHalftoneParams(comicHalftoneDensity, comicHalftoneDotSize)
@@ -5111,12 +5035,37 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setFilterPreset(preset: String, showNotice: Boolean = true) {
-        currentFilterName = preset
+        val savedRecipe = savedFilterRecipes.find { it.id == preset }
+        val resolvedBase = if (savedRecipe != null) {
+            activeSavedRecipeId = savedRecipe.id
+            labFilterIntensity = savedRecipe.filterIntensity
+            labBrightness = savedRecipe.brightness
+            labContrast = savedRecipe.contrast
+            labSaturation = savedRecipe.saturation
+            labTemperature = savedRecipe.temperature
+            labTint = savedRecipe.tint
+            labHighlights = savedRecipe.highlights
+            labShadows = savedRecipe.shadows
+            labSharpness = savedRecipe.sharpness
+            labFade = savedRecipe.fade
+            labVignette = savedRecipe.vignette
+            labGrain = savedRecipe.grain
+            syncLabSlidersToViews()
+            savedRecipe.baseFilterId
+        } else {
+            activeSavedRecipeId = null
+            if (preset != "normal" && labFilterIntensity == 0) {
+                labFilterIntensity = 100
+                syncLabSlidersToViews()
+            }
+            preset
+        }
+        currentFilterName = resolvedBase
         if (showNotice) {
             currentCreativeTarget = CreativeTarget.FILTERS
             isLastActionCreative = true
         }
-        val filterPreset = when (preset.lowercase(Locale.ROOT)) {
+        val filterPreset = when (resolvedBase.lowercase(Locale.ROOT)) {
             "lut_rec709", "filter_lut_rec709" -> FilterManager.FilterPreset.LUT_REC709
             "lut_flat_log", "filter_lut_flat_log" -> FilterManager.FilterPreset.LUT_FLAT_LOG
             "lut_teal_orange", "filter_lut_blockbuster_teal_orange" -> FilterManager.FilterPreset.LUT_TEAL_ORANGE
@@ -5154,58 +5103,35 @@ class MainActivity : AppCompatActivity() {
         }
         filterManager.setPreset(filterPreset)
         syncAllStateToOpenGLProcessor()
-        viewBinding.proOverlayView.activeFilterPreset = preset
+        viewBinding.proOverlayView.activeFilterPreset = resolvedBase
         syncComicFrameOverlayState()
-        if (!isStylizedLiveEffect(currentShootingEffect) && !isComicFilterPreset(preset)) {
+        if (!isStylizedLiveEffect(currentShootingEffect) && !isComicFilterPreset(resolvedBase)) {
             viewBinding.proOverlayView.updateProcessedEffectBitmap(null)
         }
         applyLivePreviewColorMatrix()
-        updateFilterButtons(preset)
-        updateEffectIntensityVisibility()
+        if (activeFilterDialTab == FilterRecipeMatcher.DialTab.BASE) {
+            activeDialControl = FilterRecipeMatcher.ControlId.INTENSITY
+        }
+        updateFilterButtons(activeSavedRecipeId ?: resolvedBase)
+        refreshFilterDialDockUI(syncWheelValue = true)
         updateCreativeStatusUI()
         syncStylizeLoopState()
         if (showNotice) {
-            showHudNotice("Filter: ${getFilterDisplayLabel(preset)}")
+            showHudNotice("Filter: ${getFilterDisplayLabel(activeSavedRecipeId ?: resolvedBase)}")
         }
     }
 
     private fun updateFilterButtons(preset: String) {
         val filterButtons = listOf(
             viewBinding.effectsStudioDrawer.btnFilterNormal to "normal",
-            viewBinding.effectsStudioDrawer.btnFilterLutRec709 to "lut_rec709",
-            viewBinding.effectsStudioDrawer.btnFilterLutFlatLog to "lut_flat_log",
-            viewBinding.effectsStudioDrawer.btnFilterLutTealOrange to "lut_teal_orange",
-            viewBinding.effectsStudioDrawer.btnFilterLutBleachBypass to "lut_bleach_bypass",
-            viewBinding.effectsStudioDrawer.btnFilterLutAnamorphicCyan to "lut_anamorphic_cyan",
-            viewBinding.effectsStudioDrawer.btnFilterLutMatteCinema to "lut_matte_cinema",
-            viewBinding.effectsStudioDrawer.btnFilterLutMidnightNeon to "lut_midnight_neon",
-            viewBinding.effectsStudioDrawer.btnFilterLutWarmDoc to "lut_warm_documentary",
-            viewBinding.effectsStudioDrawer.btnFilterLutNoirCinema to "lut_noir_cinema",
-            viewBinding.effectsStudioDrawer.btnFilterGoldenNostalgia to "golden_nostalgia",
-            viewBinding.effectsStudioDrawer.btnFilterVelvia to "velvia_landscape",
-            viewBinding.effectsStudioDrawer.btnFilterNordicSlate to "nordic_slate",
-            viewBinding.effectsStudioDrawer.btnFilterArcticMist to "arctic_mist",
-            viewBinding.effectsStudioDrawer.btnFilterClassicMono to "classic_mono",
-            viewBinding.effectsStudioDrawer.btnFilterNoir to "high_contrast_noir",
-            viewBinding.effectsStudioDrawer.btnFilterIlfordGrain to "ilford_grain",
-            viewBinding.effectsStudioDrawer.btnFilterSilverGelatin to "silver_gelatin",
-            viewBinding.effectsStudioDrawer.btnFilterAntiqueSepia to "antique_sepia",
-            viewBinding.effectsStudioDrawer.btnFilterCinematic to "cinematic",
-            viewBinding.effectsStudioDrawer.btnFilterVintage to "vintage",
-            viewBinding.effectsStudioDrawer.btnFilterBW to "bw",
-            viewBinding.effectsStudioDrawer.btnFilterCyber to "cyberpunk",
-            viewBinding.effectsStudioDrawer.btnFilterHDR to "hdr",
-            viewBinding.effectsStudioDrawer.btnFilterComicBook to "comic_book",
-            viewBinding.effectsStudioDrawer.btnFilterPortra400 to "portra_400",
-            viewBinding.effectsStudioDrawer.btnFilterFuji400h to "fuji_400h",
-            viewBinding.effectsStudioDrawer.btnFilterTealOrange to "teal_orange",
-            viewBinding.effectsStudioDrawer.btnFilterNoirContrast to "noir_contrast",
-            viewBinding.effectsStudioDrawer.btnFilterSunsetWarmth to "sunset_warmth",
-            viewBinding.effectsStudioDrawer.btnFilterMatrixCode to "matrix_code",
-            viewBinding.effectsStudioDrawer.btnFilterPastelDream to "pastel_dream",
-            viewBinding.effectsStudioDrawer.btnFilterNordicBlue to "nordic_blue",
-            viewBinding.effectsStudioDrawer.btnFilterSuper8Vintage to "super8_vintage"
-        ) + dynamicFilterChips
+            viewBinding.effectsStudioDrawer.btnFilterCinema to "lut_teal_orange",
+            viewBinding.effectsStudioDrawer.btnFilterPortrait to "portra_400",
+            viewBinding.effectsStudioDrawer.btnFilterPastel to "fuji_400h",
+            viewBinding.effectsStudioDrawer.btnFilterVintage to "lut_matte_cinema",
+            viewBinding.effectsStudioDrawer.btnFilterMoody to "nordic_slate",
+            viewBinding.effectsStudioDrawer.btnFilterNeon to "lut_midnight_neon",
+            viewBinding.effectsStudioDrawer.btnFilterMono to "silver_gelatin"
+        ) + dynamicFilterChips + savedFilterChips
         for ((btn, name) in filterButtons) {
             val isActive = name == preset
             if (isActive) {
@@ -5214,9 +5140,693 @@ class MainActivity : AppCompatActivity() {
                 scrollChipIntoView(viewBinding.effectsStudioDrawer.scrollFiltersStrip, btn)
             } else {
                 btn.setBackgroundResource(R.drawable.bg_cinema_button_inactive)
-                btn.setTextColor(Color.parseColor("#94A3B8"))
+                btn.setTextColor(Color.parseColor(if (name.startsWith("saved_recipe_")) "#38BDF8" else "#94A3B8"))
             }
         }
+    }
+
+    private fun isFilterDialDockOpen(): Boolean {
+        return viewBinding.effectsStudioDrawer.root.visibility == View.VISIBLE
+    }
+
+    private fun setEffectsDrawerVisible(visible: Boolean) {
+        viewBinding.effectsStudioDrawer.root.visibility = if (visible) View.VISIBLE else View.GONE
+        if (!visible) {
+            isLastActionCreative = false
+            openGLProcessor?.setFilterCompareBypass(false)
+        }
+        syncBottomChromeForFilterDock()
+    }
+
+    private fun syncBottomChromeForFilterDock() {
+        val hideModeBar = isFilterDialDockOpen()
+        viewBinding.modeScrollView.visibility = if (hideModeBar) View.GONE else View.VISIBLE
+        val paramBarOpen = isFloatingMenuOpen && activeFloatingSettingId != null
+        viewBinding.zoomControls.visibility = if (hideModeBar || cameraMode == CameraMode.AR_LENS || paramBarOpen) {
+            View.GONE
+        } else {
+            View.VISIBLE
+        }
+    }
+
+    private fun buildCurrentFilterLabState(): FilterRecipeMatcher.FilterLabState {
+        return FilterRecipeMatcher.FilterLabState(
+            baseFilterId = currentFilterName,
+            filterIntensity = labFilterIntensity,
+            brightness = labBrightness,
+            contrast = labContrast,
+            saturation = labSaturation,
+            temperature = labTemperature,
+            tint = labTint,
+            highlights = labHighlights,
+            shadows = labShadows,
+            sharpness = labSharpness,
+            fade = labFade,
+            vignette = labVignette,
+            grain = labGrain
+        )
+    }
+
+    private fun setFilterLabControlValue(control: FilterRecipeMatcher.ControlId, value: Int) {
+        val clamped = value.coerceIn(control.min, control.max)
+        when (control) {
+            FilterRecipeMatcher.ControlId.INTENSITY -> labFilterIntensity = clamped
+            FilterRecipeMatcher.ControlId.BRIGHTNESS -> labBrightness = clamped
+            FilterRecipeMatcher.ControlId.CONTRAST -> labContrast = clamped
+            FilterRecipeMatcher.ControlId.SATURATION -> labSaturation = clamped
+            FilterRecipeMatcher.ControlId.TEMPERATURE -> labTemperature = clamped
+            FilterRecipeMatcher.ControlId.TINT -> labTint = clamped
+            FilterRecipeMatcher.ControlId.HIGHLIGHTS -> labHighlights = clamped
+            FilterRecipeMatcher.ControlId.SHADOWS -> labShadows = clamped
+            FilterRecipeMatcher.ControlId.SHARPNESS -> labSharpness = clamped
+            FilterRecipeMatcher.ControlId.FADE -> labFade = clamped
+            FilterRecipeMatcher.ControlId.VIGNETTE -> labVignette = clamped
+            FilterRecipeMatcher.ControlId.GRAIN -> labGrain = clamped
+        }
+    }
+
+    private fun setupProFilterLabControls() {
+        val d = viewBinding.effectsStudioDrawer
+
+        // 1. Precision Horizontal Ruler / Lock-Box Dial Wheel
+        d.filterDialWheel.onValueChanged = { newValue, fromUser ->
+            if (fromUser && !isUpdatingDialWheel) {
+                activeSavedRecipeId = null
+                setFilterLabControlValue(activeDialControl, newValue)
+                onFilterLabParamChanged()
+            }
+        }
+        d.filterDialWheel.onDoubleTapReset = {
+            showHudNotice("Reset ${activeDialControl.shortLabel} → ${activeDialControl.neutral}${activeDialControl.unitSuffix}")
+        }
+
+        // 2. 4 Clean Group Tabs (BASE | LIGHT | COLOR | FINISH)
+        d.btnDialTabBase.setOnClickListener { selectFilterDialTab(FilterRecipeMatcher.DialTab.BASE) }
+        d.btnDialTabLight.setOnClickListener { selectFilterDialTab(FilterRecipeMatcher.DialTab.LIGHT) }
+        d.btnDialTabColor.setOnClickListener { selectFilterDialTab(FilterRecipeMatcher.DialTab.COLOR) }
+        d.btnDialTabFinish.setOnClickListener { selectFilterDialTab(FilterRecipeMatcher.DialTab.FINISH) }
+
+        // 3. 4 Fixed Symmetrical Control Buttons (Zero Scrolling)
+        val ctrlButtons = listOf(d.btnDialCtrl0, d.btnDialCtrl1, d.btnDialCtrl2, d.btnDialCtrl3)
+        for (idx in ctrlButtons.indices) {
+            ctrlButtons[idx].setOnClickListener {
+                val tabControls = FilterRecipeMatcher.ControlId.controlsForTab(activeFilterDialTab)
+                if (idx < tabControls.size) {
+                    selectDialControl(tabControls[idx])
+                    window.decorView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                }
+            }
+        }
+
+        // 4. Quick Thumb Actions: HINT (Lock-Box Guide) | RAW (Hold Compare) | ★ (Save) | ↺ (Reset) | ✓ (Done)
+        d.btnFilterHint.setOnClickListener {
+            showFilterHintGuideDialog()
+            window.decorView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+        }
+        d.tvLockBoxStatus.setOnClickListener {
+            val match = FilterRecipeMatcher.evaluate(buildCurrentFilterLabState(), guidedLookRecipeId)
+            if (match.status == FilterRecipeMatcher.MatchStatus.UNLOCKED && match.recipe != null) {
+                showSaveFilterRecipeDialog(suggestedName = match.recipe.name)
+            } else {
+                showFilterHintGuideDialog()
+            }
+            window.decorView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+        }
+
+        d.btnFilterCompare.setOnTouchListener { v, event ->
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    openGLProcessor?.setFilterCompareBypass(true)
+                    d.btnFilterCompare.setBackgroundResource(R.drawable.bg_cinema_button_active)
+                    d.btnFilterCompare.setTextColor(Color.parseColor("#0F172A"))
+                    d.btnFilterCompare.text = "ORIG"
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    openGLProcessor?.setFilterCompareBypass(false)
+                    d.btnFilterCompare.setBackgroundResource(R.drawable.bg_cinema_button_inactive)
+                    d.btnFilterCompare.setTextColor(Color.parseColor("#E2E8F0"))
+                    d.btnFilterCompare.text = "RAW"
+                    v.performClick()
+                    true
+                }
+                else -> false
+            }
+        }
+
+        d.btnFilterSave.setOnClickListener {
+            showSaveFilterRecipeDialog(suggestedName = lastMatchedLookName)
+        }
+
+        d.btnFilterReset.setOnClickListener {
+            resetFilterLabSliders(showNotice = true)
+            window.decorView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+        }
+
+        d.btnFilterDone.setOnClickListener {
+            setEffectsDrawerVisible(false)
+            window.decorView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+        }
+
+        selectFilterDialTab(FilterRecipeMatcher.DialTab.BASE, haptic = false)
+    }
+
+    private fun selectFilterDialTab(tab: FilterRecipeMatcher.DialTab, haptic: Boolean = true) {
+        activeFilterDialTab = tab
+        val state = buildCurrentFilterLabState()
+        val guided = FilterRecipeMatcher.findById(guidedLookRecipeId)
+        val tabControls = FilterRecipeMatcher.ControlId.controlsForTab(tab)
+
+        if (tab == FilterRecipeMatcher.DialTab.BASE) {
+            activeDialControl = FilterRecipeMatcher.ControlId.INTENSITY
+        } else if (!tabControls.contains(activeDialControl)) {
+            // Smart focus: if Guided Hint Mode is active, jump straight to the first unlocked target in this tab
+            val pendingGuided = if (guided != null) {
+                tabControls.firstOrNull { ctrl ->
+                    val pin = FilterRecipeMatcher.getPinForControl(guided, ctrl)
+                    pin != null && !FilterRecipeMatcher.isPinLocked(pin, state)
+                }
+            } else null
+            activeDialControl = pendingGuided ?: tabControls.first()
+        }
+
+        refreshFilterDialDockUI(syncWheelValue = true)
+        if (haptic) {
+            window.decorView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+        }
+    }
+
+    private fun selectDialControl(control: FilterRecipeMatcher.ControlId) {
+        activeDialControl = control
+        if (activeFilterDialTab != FilterRecipeMatcher.DialTab.BASE && control.tab != activeFilterDialTab) {
+            activeFilterDialTab = control.tab
+        }
+        refreshFilterDialDockUI(syncWheelValue = true)
+    }
+
+    private fun onFilterLabParamChanged() {
+        viewBinding.proOverlayView.liveBrightnessPercent = labBrightness
+        viewBinding.proOverlayView.liveContrastPercent = labContrast
+        viewBinding.proOverlayView.liveSaturationPercent = labSaturation - 100
+        if (::filterManager.isInitialized) {
+            filterManager.setBrightnessPercent(labBrightness)
+            filterManager.setContrastPercent(labContrast)
+            filterManager.setSaturationPercent(labSaturation - 100)
+        }
+        // Keep Pro Studio Drawer's 3 color sliders in sync
+        viewBinding.proStudioDrawer.sbBrightness.progress = (labBrightness + 100).coerceIn(0, 200)
+        viewBinding.proStudioDrawer.sbContrast.progress = (labContrast + 100).coerceIn(0, 200)
+        viewBinding.proStudioDrawer.sbSaturation.progress = labSaturation.coerceIn(0, 200)
+        syncAllStateToOpenGLProcessor()
+        applyLivePreviewColorMatrix()
+        updateFilterButtons(activeSavedRecipeId ?: currentFilterName)
+        refreshFilterDialDockUI(syncWheelValue = false)
+        updateCreativeStatusUI()
+    }
+
+    private fun syncLabSlidersToViews() {
+        refreshFilterDialDockUI(syncWheelValue = true)
+    }
+
+    private fun refreshFilterDialDockUI(syncWheelValue: Boolean = false) {
+        val d = viewBinding.effectsStudioDrawer
+        val state = buildCurrentFilterLabState()
+        val match = FilterRecipeMatcher.evaluate(state, guidedLookRecipeId)
+        val activeRecipeForPins = if (guidedLookRecipeId != null) {
+            FilterRecipeMatcher.findById(guidedLookRecipeId)
+        } else if (match.status != FilterRecipeMatcher.MatchStatus.FREE) {
+            match.recipe
+        } else {
+            null
+        }
+
+        // 1. Toggle BASE filter strip vs 4 fixed control buttons
+        val isBaseTab = activeFilterDialTab == FilterRecipeMatcher.DialTab.BASE
+        d.scrollFiltersStrip.visibility = if (isBaseTab) View.VISIBLE else View.GONE
+        d.layoutDialControlRow.visibility = if (isBaseTab) View.GONE else View.VISIBLE
+
+        // 2. Sync Precision Dial Wheel configuration + Lock-Box ▼ target notch
+        val activeVal = state.getValue(activeDialControl)
+        val activePin = FilterRecipeMatcher.getPinForControl(activeRecipeForPins, activeDialControl)
+        isUpdatingDialWheel = true
+        try {
+            if (syncWheelValue || d.filterDialWheel.controlLabel != activeDialControl.fullLabel) {
+                d.filterDialWheel.configureControl(
+                    label = activeDialControl.fullLabel,
+                    min = activeDialControl.min,
+                    max = activeDialControl.max,
+                    neutral = activeDialControl.neutral,
+                    value = activeVal,
+                    suffix = activeDialControl.unitSuffix,
+                    accentColorHex = activeDialControl.accentHex
+                )
+            } else {
+                d.filterDialWheel.setValueSilently(activeVal)
+            }
+            d.filterDialWheel.updateTargetPin(
+                target = activePin?.target,
+                tolerance = activePin?.tolerance ?: 12,
+                guided = guidedLookRecipeId != null
+            )
+        } finally {
+            isUpdatingDialWheel = false
+        }
+
+        // 3. Update 4 Fixed Control Buttons (LIGHT / COLOR / FINISH)
+        if (!isBaseTab) {
+            val tabControls = FilterRecipeMatcher.ControlId.controlsForTab(activeFilterDialTab)
+            val ctrlButtons = listOf(d.btnDialCtrl0, d.btnDialCtrl1, d.btnDialCtrl2, d.btnDialCtrl3)
+            for (i in ctrlButtons.indices) {
+                val btn = ctrlButtons[i]
+                if (i < tabControls.size) {
+                    val ctrl = tabControls[i]
+                    val isSelected = ctrl == activeDialControl
+                    val isMod = state.isModified(ctrl)
+                    val pin = FilterRecipeMatcher.getPinForControl(activeRecipeForPins, ctrl)
+                    val pinLocked = pin != null && FilterRecipeMatcher.isPinLocked(pin, state)
+                    val prefix = when {
+                        pin != null && pinLocked -> "✓ "
+                        pin != null && guidedLookRecipeId != null -> "● "
+                        isMod -> "• "
+                        else -> ""
+                    }
+                    btn.text = "$prefix${ctrl.shortLabel}"
+                    if (isSelected) {
+                        btn.setBackgroundResource(R.drawable.bg_cinema_button_active)
+                        btn.setTextColor(Color.parseColor("#0F172A"))
+                    } else {
+                        btn.setBackgroundResource(R.drawable.bg_cinema_button_inactive)
+                        btn.setTextColor(
+                            Color.parseColor(
+                                when {
+                                    pin != null && pinLocked -> "#34D399"
+                                    pin != null && guidedLookRecipeId != null -> "#FBBF24"
+                                    isMod -> "#FACC15"
+                                    else -> "#94A3B8"
+                                }
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        // 4. Update 4 Clean Group Tabs (BASE | LIGHT | COLOR | FINISH) with Lock-Box guide dots
+        val tabPairs = listOf(
+            d.btnDialTabBase to FilterRecipeMatcher.DialTab.BASE,
+            d.btnDialTabLight to FilterRecipeMatcher.DialTab.LIGHT,
+            d.btnDialTabColor to FilterRecipeMatcher.DialTab.COLOR,
+            d.btnDialTabFinish to FilterRecipeMatcher.DialTab.FINISH
+        )
+        for ((tabBtn, tab) in tabPairs) {
+            val isSel = tab == activeFilterDialTab
+            val hasPending = FilterRecipeMatcher.tabHasPendingPins(activeRecipeForPins, tab, state)
+            val allLocked = FilterRecipeMatcher.tabAllPinsLocked(activeRecipeForPins, tab, state)
+            val hasMod = tab != FilterRecipeMatcher.DialTab.BASE &&
+                FilterRecipeMatcher.ControlId.controlsForTab(tab).any { state.isModified(it) }
+            val badge = when {
+                guidedLookRecipeId != null && hasPending -> " ●"
+                guidedLookRecipeId != null && allLocked -> " ✓"
+                hasMod -> " •"
+                else -> ""
+            }
+            tabBtn.text = "${tab.label}$badge"
+            if (isSel) {
+                tabBtn.setBackgroundResource(R.drawable.bg_cinema_button_active)
+                tabBtn.setTextColor(Color.parseColor("#0F172A"))
+            } else {
+                tabBtn.setBackgroundResource(R.drawable.bg_cinema_button_inactive)
+                tabBtn.setTextColor(
+                    Color.parseColor(
+                        when {
+                            guidedLookRecipeId != null && hasPending -> "#FBBF24"
+                            guidedLookRecipeId != null && allLocked -> "#34D399"
+                            hasMod -> "#FACC15"
+                            else -> "#94A3B8"
+                        }
+                    )
+                )
+            }
+        }
+
+        // 5. Update HINT Button Appearance
+        if (guidedLookRecipeId != null) {
+            d.btnFilterHint.setBackgroundResource(R.drawable.bg_cinema_button_active)
+            d.btnFilterHint.setTextColor(Color.parseColor("#0F172A"))
+            d.btnFilterHint.text = "HINT ●"
+        } else {
+            d.btnFilterHint.setBackgroundResource(R.drawable.bg_cinema_button_inactive)
+            d.btnFilterHint.setTextColor(Color.parseColor("#FBBF24"))
+            d.btnFilterHint.text = "HINT"
+        }
+
+        // 6. Update Lock-Box Match Banner + Celebratory Unlock Haptic
+        when (match.status) {
+            FilterRecipeMatcher.MatchStatus.UNLOCKED -> {
+                val recipe = match.recipe
+                lastMatchedLookName = recipe?.name
+                d.tvLockBoxStatus.text = "🔓 ${recipe?.name ?: "MATCH"} · ${match.scorePercent}% (TAP ★)"
+                d.tvLockBoxStatus.setTextColor(Color.parseColor("#34D399"))
+                if (recipe != null && lastUnlockedLookId != recipe.id) {
+                    lastUnlockedLookId = recipe.id
+                    window.decorView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                }
+            }
+            FilterRecipeMatcher.MatchStatus.NEAR -> {
+                val recipe = match.recipe
+                lastMatchedLookName = null
+                lastUnlockedLookId = null
+                if (match.isGuided && recipe != null) {
+                    d.tvLockBoxStatus.text = "🎯 ${recipe.name} · ${match.lockedPins}/${match.totalPins} LOCKED"
+                    d.tvLockBoxStatus.setTextColor(Color.parseColor("#FBBF24"))
+                } else if (recipe != null) {
+                    d.tvLockBoxStatus.text = "NEAR: ${recipe.name} · ${match.scorePercent}%"
+                    d.tvLockBoxStatus.setTextColor(Color.parseColor("#FBBF24"))
+                }
+            }
+            FilterRecipeMatcher.MatchStatus.FREE -> {
+                lastMatchedLookName = null
+                lastUnlockedLookId = null
+                val baseLabel = getFilterDisplayLabel(activeSavedRecipeId ?: currentFilterName)
+                val modCount = state.modifiedCount()
+                d.tvLockBoxStatus.text = if (modCount > 0) {
+                    "$baseLabel · $modCount/12 TUNED"
+                } else {
+                    "$baseLabel · ${labFilterIntensity}%"
+                }
+                d.tvLockBoxStatus.setTextColor(Color.parseColor("#FACC15"))
+            }
+        }
+    }
+
+    private fun showFilterHintGuideDialog() {
+        val looks = FilterRecipeMatcher.signatureLooks
+        val items = mutableListOf<String>()
+        val hasActiveGuide = guidedLookRecipeId != null
+        if (hasActiveGuide) {
+            items.add("✕ Turn Off Guided Hint Mode (Free Spin)")
+        }
+        for (look in looks) {
+            val activeTag = if (look.id == guidedLookRecipeId) " [ACTIVE]" else ""
+            items.add("[${look.category}] ${look.name}$activeTag — ${look.subtitle}")
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("Lock-Box Look Guide (24 Recipes)")
+            .setItems(items.toTypedArray()) { _, which ->
+                if (hasActiveGuide && which == 0) {
+                    guidedLookRecipeId = null
+                    lastUnlockedLookId = null
+                    refreshFilterDialDockUI(syncWheelValue = true)
+                    showHudNotice("Hint Guide Off · Free Spin Mode")
+                    return@setItems
+                }
+                val lookIdx = if (hasActiveGuide) which - 1 else which
+                val chosen = looks.getOrNull(lookIdx) ?: return@setItems
+                showHintRecipeModeChoice(chosen)
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun showHintRecipeModeChoice(recipe: FilterRecipeMatcher.SignatureLookRecipe) {
+        val pinSummary = recipe.pins.joinToString(" · ") { pin ->
+            val targetStr = if (pin.control.min < 0 && pin.target > 0) "+${pin.target}" else "${pin.target}${pin.control.unitSuffix}"
+            "${pin.control.shortLabel} $targetStr"
+        }
+        AlertDialog.Builder(this)
+            .setTitle("🎯 ${recipe.name}")
+            .setMessage("${recipe.subtitle}\n\nLock-Box Code:\n$pinSummary")
+            .setPositiveButton("Guide Me (Lock-Box)") { _, _ ->
+                guidedLookRecipeId = recipe.id
+                lastUnlockedLookId = null
+                if (recipe.recommendedBaseId != currentFilterName) {
+                    setFilterPreset(recipe.recommendedBaseId, showNotice = false)
+                }
+                val firstPin = recipe.pins.firstOrNull()
+                if (firstPin != null) {
+                    activeFilterDialTab = firstPin.control.tab
+                    activeDialControl = firstPin.control
+                }
+                refreshFilterDialDockUI(syncWheelValue = true)
+                showHudNotice("Lock-Box Hint: Spin dial to ▼ for ${recipe.name}")
+            }
+            .setNeutralButton("Instant Apply") { _, _ ->
+                guidedLookRecipeId = recipe.id
+                lastUnlockedLookId = null
+                resetFilterLabSliders(showNotice = false)
+                setFilterPreset(recipe.recommendedBaseId, showNotice = false)
+                for (pin in recipe.pins) {
+                    setFilterLabControlValue(pin.control, pin.target)
+                }
+                val firstPin = recipe.pins.firstOrNull()
+                if (firstPin != null) {
+                    activeFilterDialTab = firstPin.control.tab
+                    activeDialControl = firstPin.control
+                }
+                onFilterLabParamChanged()
+                refreshFilterDialDockUI(syncWheelValue = true)
+                showHudNotice("🔓 Applied ${recipe.name}")
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun resetFilterLabSliders(showNotice: Boolean = false) {
+        activeSavedRecipeId = null
+        lastUnlockedLookId = null
+        labFilterIntensity = 100
+        labBrightness = 0
+        labContrast = 0
+        labSaturation = 100
+        labTemperature = 0
+        labTint = 0
+        labHighlights = 0
+        labShadows = 0
+        labSharpness = 0
+        labFade = 0
+        labVignette = 0
+        labGrain = 0
+        onFilterLabParamChanged()
+        refreshFilterDialDockUI(syncWheelValue = true)
+        if (showNotice) {
+            showHudNotice("All 12 Filter Controls Reset")
+        }
+    }
+
+    private fun showSaveFilterRecipeDialog(suggestedName: String? = null) {
+        val existing = savedFilterRecipes.find { it.id == activeSavedRecipeId }
+        val prefill = existing?.name ?: suggestedName.orEmpty()
+        val input = EditText(this).apply {
+            hint = "e.g. Golden Hour, Street Noir"
+            setText(prefill)
+            setSingleLine(true)
+            setPadding(40, 28, 40, 24)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Save Custom Filter")
+            .setMessage("Saves current Base Filter + all 12 dial settings offline on your device.")
+            .setView(input)
+            .setPositiveButton("Save") { _, _ ->
+                val rawName = input.text?.toString()?.trim().orEmpty()
+                val safeName = if (rawName.isNotEmpty()) rawName.take(24) else "My Filter ${savedFilterRecipes.size + 1}"
+                val newId = "saved_recipe_${System.currentTimeMillis()}"
+                val recipe = SavedFilterRecipe(
+                    id = newId,
+                    name = safeName,
+                    baseFilterId = currentFilterName,
+                    filterIntensity = labFilterIntensity,
+                    brightness = labBrightness,
+                    contrast = labContrast,
+                    saturation = labSaturation,
+                    temperature = labTemperature,
+                    tint = labTint,
+                    highlights = labHighlights,
+                    shadows = labShadows,
+                    sharpness = labSharpness,
+                    fade = labFade,
+                    vignette = labVignette,
+                    grain = labGrain
+                )
+                savedFilterRecipes.add(recipe)
+                persistSavedFilterRecipes()
+                rebuildSavedFilterChips()
+                setFilterPreset(recipe.id, showNotice = false)
+                showHudNotice("Saved Filter: ★ $safeName")
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showManageSavedRecipeDialog(recipe: SavedFilterRecipe) {
+        val options = arrayOf(
+            "Apply ★ ${recipe.name}",
+            "Update with Current 12 Sliders",
+            "Rename Filter",
+            "Delete Filter"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("★ ${recipe.name}")
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> setFilterPreset(recipe.id)
+                    1 -> {
+                        val idx = savedFilterRecipes.indexOfFirst { it.id == recipe.id }
+                        if (idx >= 0) {
+                            savedFilterRecipes[idx] = recipe.copy(
+                                baseFilterId = currentFilterName,
+                                filterIntensity = labFilterIntensity,
+                                brightness = labBrightness,
+                                contrast = labContrast,
+                                saturation = labSaturation,
+                                temperature = labTemperature,
+                                tint = labTint,
+                                highlights = labHighlights,
+                                shadows = labShadows,
+                                sharpness = labSharpness,
+                                fade = labFade,
+                                vignette = labVignette,
+                                grain = labGrain
+                            )
+                            persistSavedFilterRecipes()
+                            activeSavedRecipeId = recipe.id
+                            updateFilterButtons(recipe.id)
+                            showHudNotice("Updated ★ ${recipe.name}")
+                        }
+                    }
+                    2 -> {
+                        val edit = EditText(this).apply {
+                            setText(recipe.name)
+                            setSingleLine(true)
+                            setPadding(40, 28, 40, 24)
+                        }
+                        AlertDialog.Builder(this)
+                            .setTitle("Rename Filter")
+                            .setView(edit)
+                            .setPositiveButton("Rename") { _, _ ->
+                                val newName = edit.text?.toString()?.trim().orEmpty().take(24)
+                                if (newName.isNotEmpty()) {
+                                    val idx = savedFilterRecipes.indexOfFirst { it.id == recipe.id }
+                                    if (idx >= 0) {
+                                        savedFilterRecipes[idx] = recipe.copy(name = newName)
+                                        persistSavedFilterRecipes()
+                                        rebuildSavedFilterChips()
+                                        updateFilterButtons(activeSavedRecipeId ?: currentFilterName)
+                                        updateCreativeStatusUI()
+                                    }
+                                }
+                            }
+                            .setNegativeButton("Cancel", null)
+                            .show()
+                    }
+                    3 -> {
+                        savedFilterRecipes.removeAll { it.id == recipe.id }
+                        if (activeSavedRecipeId == recipe.id) activeSavedRecipeId = null
+                        persistSavedFilterRecipes()
+                        rebuildSavedFilterChips()
+                        updateFilterButtons(activeSavedRecipeId ?: currentFilterName)
+                        updateCreativeStatusUI()
+                        showHudNotice("Deleted ★ ${recipe.name}")
+                    }
+                }
+            }
+            .show()
+    }
+
+    private fun persistSavedFilterRecipes() {
+        try {
+            val arr = JSONArray()
+            for (r in savedFilterRecipes) {
+                val obj = JSONObject().apply {
+                    put("id", r.id)
+                    put("name", r.name)
+                    put("baseFilterId", r.baseFilterId)
+                    put("filterIntensity", r.filterIntensity)
+                    put("brightness", r.brightness)
+                    put("contrast", r.contrast)
+                    put("saturation", r.saturation)
+                    put("temperature", r.temperature)
+                    put("tint", r.tint)
+                    put("highlights", r.highlights)
+                    put("shadows", r.shadows)
+                    put("sharpness", r.sharpness)
+                    put("fade", r.fade)
+                    put("vignette", r.vignette)
+                    put("grain", r.grain)
+                }
+                arr.put(obj)
+            }
+            getSharedPreferences("pro_filter_lab_prefs", Context.MODE_PRIVATE)
+                .edit()
+                .putString("saved_recipes_json", arr.toString())
+                .apply()
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to persist saved filters: ${e.message}")
+        }
+    }
+
+    private fun loadSavedFilterRecipes() {
+        savedFilterRecipes.clear()
+        try {
+            val raw = getSharedPreferences("pro_filter_lab_prefs", Context.MODE_PRIVATE)
+                .getString("saved_recipes_json", null)
+            if (!raw.isNullOrBlank()) {
+                val arr = JSONArray(raw)
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val id = obj.optString("id", "")
+                    val name = obj.optString("name", "")
+                    if (id.isNotBlank() && name.isNotBlank()) {
+                        savedFilterRecipes.add(
+                            SavedFilterRecipe(
+                                id = id,
+                                name = name,
+                                baseFilterId = obj.optString("baseFilterId", "normal"),
+                                filterIntensity = obj.optInt("filterIntensity", 100),
+                                brightness = obj.optInt("brightness", 0),
+                                contrast = obj.optInt("contrast", 0),
+                                saturation = obj.optInt("saturation", 100),
+                                temperature = obj.optInt("temperature", 0),
+                                tint = obj.optInt("tint", 0),
+                                highlights = obj.optInt("highlights", 0),
+                                shadows = obj.optInt("shadows", 0),
+                                sharpness = obj.optInt("sharpness", 0),
+                                fade = obj.optInt("fade", 0),
+                                vignette = obj.optInt("vignette", 0),
+                                grain = obj.optInt("grain", 0)
+                            )
+                        )
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to load saved filters: ${e.message}")
+        }
+        rebuildSavedFilterChips()
+    }
+
+    private fun rebuildSavedFilterChips() {
+        val container = viewBinding.effectsStudioDrawer.layoutFiltersContainer
+        for ((chip, id) in savedFilterChips) {
+            container.removeView(chip)
+            filterPresetOrder.remove(id)
+        }
+        savedFilterChips.clear()
+        for (recipe in savedFilterRecipes) {
+            if (!filterPresetOrder.contains(recipe.id)) {
+                filterPresetOrder.add(recipe.id)
+            }
+            val chip = createStudioChipView("★ ${recipe.name}")
+            chip.setTextColor(Color.parseColor("#38BDF8"))
+            chip.setOnClickListener { setFilterPreset(recipe.id) }
+            chip.setOnLongClickListener {
+                showManageSavedRecipeDialog(recipe)
+                true
+            }
+            container.addView(chip)
+            savedFilterChips.add(chip to recipe.id)
+        }
+        updateFilterButtons(activeSavedRecipeId ?: currentFilterName)
     }
 
     private fun getArLensDisplayName(lens: String): String {
@@ -5440,182 +6050,344 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun updateShootingEffectButtons() {
-        val isVideoMode = (cameraMode == CameraMode.VIDEO || cameraMode == CameraMode.SLOW_MO)
-        val effectButtons = listOf(
-            viewBinding.effectsStudioDrawer.btnEffectOff to "none",
-            viewBinding.effectsStudioDrawer.btnEffectBokeh to "portrait_bokeh",
-            viewBinding.effectsStudioDrawer.btnEffectLongExp to "long_exposure",
-            viewBinding.effectsStudioDrawer.btnEffectLightPaint to "light_painting",
-            viewBinding.effectsStudioDrawer.btnEffectStarTrails to "star_trails",
-            viewBinding.effectsStudioDrawer.btnEffectNightSight to "night_sight",
-            viewBinding.effectsStudioDrawer.btnEffectMacro to "macro_focus",
-            viewBinding.effectsStudioDrawer.btnEffectDoubleExp to "double_exposure",
-            viewBinding.effectsStudioDrawer.btnEffectPanorama to "panorama",
-            viewBinding.effectsStudioDrawer.btnEffectVideoBokeh to "video_bokeh",
-            viewBinding.effectsStudioDrawer.btnEffectSlowMotion to "slow_motion_120_240",
-            viewBinding.effectsStudioDrawer.btnEffectTimeLapse to "time_lapse",
-            viewBinding.effectsStudioDrawer.btnEffectHyperlapse to "hyperlapse",
-            viewBinding.effectsStudioDrawer.btnEffectAnamorphicFlare to "anamorphic_flare",
-            viewBinding.effectsStudioDrawer.btnEffectDollyZoom to "dolly_zoom",
-            viewBinding.effectsStudioDrawer.btnEffectHorizonLock to "action_stabilization",
-            viewBinding.effectsStudioDrawer.btnEffectSuper8 to "vintage_super8",
-            viewBinding.effectsStudioDrawer.btnEffectFilm16mm to "film_16mm",
-            viewBinding.effectsStudioDrawer.btnEffectVhsTape to "vhs_tape",
-            viewBinding.effectsStudioDrawer.btnEffectCrtMonitor to "crt_monitor",
-            viewBinding.effectsStudioDrawer.btnEffectStopMotion to "stop_motion",
-            viewBinding.effectsStudioDrawer.btnEffectMotionBlur to "motion_blur",
-            viewBinding.effectsStudioDrawer.btnEffectTiltShift to "tilt_shift",
-            viewBinding.effectsStudioDrawer.btnEffectFilmGrain to "film_grain",
-            viewBinding.effectsStudioDrawer.btnEffectHalation to "soft_halation",
-            viewBinding.effectsStudioDrawer.btnEffectVignette to "vignette"
-        )
-        val activeShootingId = if (currentShootingEffect == "none") {
-            "none"
-        } else if (artEffectIds.contains(currentShootingEffect) || toonEffectIds.contains(currentShootingEffect)) {
-            ""
-        } else {
-            currentShootingEffect
-        }
-        for ((btn, id) in effectButtons) {
-            val isVisibleForMode = when {
-                id == "none" -> true
-                isVideoMode -> !photoOnlyEffectIds.contains(id)
-                else -> !videoOnlyEffectIds.contains(id)
-            }
-            btn.visibility = if (isVisibleForMode) View.VISIBLE else View.GONE
-            val isActive = isVisibleForMode && id == activeShootingId
-            if (isActive) {
-                btn.setBackgroundResource(R.drawable.bg_cinema_button_active)
-                btn.setTextColor(Color.parseColor("#0F172A"))
-                scrollChipIntoView(viewBinding.effectsStudioDrawer.scrollEffectsStrip, btn)
-            } else {
-                btn.setBackgroundResource(R.drawable.bg_cinema_button_inactive)
-                btn.setTextColor(Color.parseColor("#94A3B8"))
+    private fun setupEffectsDialDockControls() {
+        val d = viewBinding.effectsStudioDrawer
+        d.btnEffTabOptics.setOnClickListener { selectEffectCategory(EffectStudioEngine.EffectCategory.OPTICS) }
+        d.btnEffTabLights.setOnClickListener { selectEffectCategory(EffectStudioEngine.EffectCategory.LIGHTS) }
+        d.btnEffTabNature.setOnClickListener { selectEffectCategory(EffectStudioEngine.EffectCategory.NATURE) }
+        d.btnEffTabBeauty.setOnClickListener { selectEffectCategory(EffectStudioEngine.EffectCategory.BEAUTY) }
+        d.btnEffTabRetro.setOnClickListener { selectEffectCategory(EffectStudioEngine.EffectCategory.RETRO) }
+        d.btnEffTabArt.setOnClickListener { selectEffectCategory(EffectStudioEngine.EffectCategory.ART_TOON) }
+
+        val paramBtns = listOf(d.btnEffParam0, d.btnEffParam1, d.btnEffParam2, d.btnEffParam3)
+        paramBtns.forEachIndexed { idx, btn ->
+            btn.setOnClickListener {
+                val activeId = resolveFocusedEffectId() ?: return@setOnClickListener
+                activeEffectParamIdx = idx
+                refreshEffectsDialDockUI(syncWheelValue = true)
+                window.decorView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
             }
         }
-        updateArtEffectButtons()
-        updateToonEffectButtons()
+
+        d.effectDialWheel.onValueChanged = { newVal, fromUser ->
+            if (fromUser && !isUpdatingEffectWheel) {
+                val effId = resolveFocusedEffectId()
+                val spec = if (effId != null) EffectStudioEngine.findById(effId) else null
+                if (effId != null && spec != null) {
+                    val arr = getEffectParamsArray(effId)
+                    val pDef = spec.params[activeEffectParamIdx.coerceIn(0, 3)]
+                    arr[activeEffectParamIdx.coerceIn(0, 3)] = newVal.coerceIn(pDef.min, pDef.max)
+                    if (effId == activeStyleEffectId && activeEffectParamIdx == 0) {
+                        activeEffectIntensity = (arr[0] / 100f).coerceIn(0f, 1f)
+                    }
+                    syncAllStateToOpenGLProcessor()
+                    applyLivePreviewColorMatrix()
+                    refreshEffectsDialDockUI(syncWheelValue = false)
+                }
+            }
+        }
+
+        d.btnEffectCombos.setOnClickListener { showEffectCombosDialog() }
+        d.btnEffectClearSlot.setOnClickListener { clearActiveEffectSlot() }
+        d.btnEffectClearAll.setOnClickListener { clearAllStackedEffects() }
+        d.btnEffectDone.setOnClickListener { setEffectsDrawerVisible(false) }
+
+        d.btnEffectCompare.setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    openGLProcessor?.setFilterCompareBypass(true)
+                    v.setBackgroundResource(R.drawable.bg_cinema_button_active)
+                    (v as? TextView)?.setTextColor(Color.parseColor("#0F172A"))
+                    d.tvEffectStackStatus.text = "BEFORE · ORIGINAL SENSOR FEED"
+                    d.tvEffectStackStatus.setTextColor(Color.parseColor("#FFFFFF"))
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    openGLProcessor?.setFilterCompareBypass(false)
+                    v.setBackgroundResource(R.drawable.bg_cinema_button_inactive)
+                    (v as? TextView)?.setTextColor(Color.parseColor("#E2E8F0"))
+                    refreshEffectsDialDockUI(syncWheelValue = false)
+                    true
+                }
+                else -> false
+            }
+        }
+
+        selectEffectCategory(EffectStudioEngine.EffectCategory.OPTICS, haptic = false)
     }
 
-    private fun updateArtEffectButtons() {
-        val artButtons = listOf(
-            viewBinding.effectsStudioDrawer.btnArtOff to "none",
-            viewBinding.effectsStudioDrawer.btnEffectOilCanvas to "oil_canvas",
-            viewBinding.effectsStudioDrawer.btnEffectCharcoalSketch to "charcoal_sketch",
-            viewBinding.effectsStudioDrawer.btnEffectWatercolorWash to "watercolor_wash",
-            viewBinding.effectsStudioDrawer.btnEffectInkLine to "ink_and_line",
-            viewBinding.effectsStudioDrawer.btnEffectPastelChalk to "pastel_chalk",
-            viewBinding.effectsStudioDrawer.btnEffectHalftonePrint to "halftone_print",
-            viewBinding.effectsStudioDrawer.btnEffectCyanotype to "cyanotype",
-            viewBinding.effectsStudioDrawer.btnEffectWoodcut to "woodcut_engraving",
-            viewBinding.effectsStudioDrawer.btnEffectLithograph to "lithograph",
-            viewBinding.effectsStudioDrawer.btnEffectPrism to "prism_refraction",
-            viewBinding.effectsStudioDrawer.btnEffectKaleidoscope to "kaleidoscope",
-            viewBinding.effectsStudioDrawer.btnEffectSolarize to "solarize",
-            viewBinding.effectsStudioDrawer.btnEffectNeonEdge to "neon_edge",
-            viewBinding.effectsStudioDrawer.btnEffectNoirNovel to "noir_graphic_novel",
-            viewBinding.effectsStudioDrawer.btnEffectThermalVision to "thermal_vision"
-        )
-        val activeArtId = when {
-            currentShootingEffect == "none" -> "none"
-            artEffectIds.contains(currentShootingEffect) -> currentShootingEffect
-            else -> ""
+    private fun resolveFocusedEffectId(): String? {
+        val focused = focusedEffectId
+        if (focused != null && (focused == activeStyleEffectId || focused == activeAtmosEffectId || focused == activeBeautyEffectId)) {
+            return focused
         }
-        for ((btn, id) in artButtons) {
-            val isActive = id == activeArtId
-            if (isActive) {
-                btn.setBackgroundResource(R.drawable.bg_cinema_button_active)
-                btn.setTextColor(Color.parseColor("#0F172A"))
-                scrollChipIntoView(viewBinding.effectsStudioDrawer.scrollArtStrip, btn)
-            } else {
-                btn.setBackgroundResource(R.drawable.bg_cinema_button_inactive)
-                btn.setTextColor(Color.parseColor("#94A3B8"))
-            }
+        val catSlot = when (activeEffectCategory) {
+            EffectStudioEngine.EffectCategory.OPTICS,
+            EffectStudioEngine.EffectCategory.RETRO,
+            EffectStudioEngine.EffectCategory.ART_TOON -> activeStyleEffectId
+            EffectStudioEngine.EffectCategory.LIGHTS,
+            EffectStudioEngine.EffectCategory.NATURE -> activeAtmosEffectId
+            EffectStudioEngine.EffectCategory.BEAUTY -> activeBeautyEffectId
+        }
+        if (catSlot != "none") {
+            val spec = EffectStudioEngine.findById(catSlot)
+            if (spec?.category == activeEffectCategory) return catSlot
+        }
+        return when {
+            activeStyleEffectId != "none" -> activeStyleEffectId
+            activeAtmosEffectId != "none" -> activeAtmosEffectId
+            activeBeautyEffectId != "none" -> activeBeautyEffectId
+            else -> null
         }
     }
 
-    private fun updateToonEffectButtons() {
-        val toonButtons = listOf(
-            viewBinding.effectsStudioDrawer.btnToonOff to "none",
-            viewBinding.effectsStudioDrawer.btnEffectCelShaded to "cel_shaded_studio",
-            viewBinding.effectsStudioDrawer.btnEffectGraphicNoir to "graphic_novel_noir",
-            viewBinding.effectsStudioDrawer.btnEffectMangaInk to "manga_ink",
-            viewBinding.effectsStudioDrawer.btnEffectPopArt to "pop_art_print",
-            viewBinding.effectsStudioDrawer.btnEffectLineArt to "line_art_minimalist",
-            viewBinding.effectsStudioDrawer.btnEffectLigneClaire to "ligne_claire",
-            viewBinding.effectsStudioDrawer.btnEffectClayVinyl to "clay_vinyl_3d"
-        )
-        val activeToonId = when {
-            currentShootingEffect == "none" -> "none"
-            toonEffectIds.contains(currentShootingEffect) -> currentShootingEffect
-            else -> ""
+    private fun selectEffectCategory(category: EffectStudioEngine.EffectCategory, haptic: Boolean = true) {
+        activeEffectCategory = category
+        activeEffectParamIdx = 0
+        // Auto-focus any active effect belonging to this category
+        val candidate = listOf(activeStyleEffectId, activeAtmosEffectId, activeBeautyEffectId)
+            .firstOrNull { id -> id != "none" && EffectStudioEngine.findById(id)?.category == category }
+        if (candidate != null) {
+            focusedEffectId = candidate
         }
-        for ((btn, id) in toonButtons) {
-            val isActive = id == activeToonId
+        rebuildEffectCategoryChips()
+        refreshEffectsDialDockUI(syncWheelValue = true)
+        if (haptic) {
+            window.decorView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        }
+    }
+
+    private fun rebuildEffectCategoryChips() {
+        val d = viewBinding.effectsStudioDrawer
+        val container = d.layoutEffectChipsContainer
+        container.removeAllViews()
+        dynamicEffectChips.clear()
+
+        val density = resources.displayMetrics.density
+        val specs = EffectStudioEngine.effectsForCategoryAndMode(activeEffectCategory, cameraMode.name)
+        if (specs.isEmpty()) {
+            val emptyTv = TextView(this).apply {
+                text = when (cameraMode) {
+                    CameraMode.PANORAMA -> "AUTO-PAUSED IN PANORAMA · SWITCH TO PHOTO/VIDEO"
+                    CameraMode.SLOW_MO -> "LIGHTWEIGHT FX ONLY IN SLOW-MO"
+                    else -> "NO EFFECTS IN THIS CATEGORY FOR ${cameraMode.name}"
+                }
+                setTextColor(Color.parseColor("#94A3B8"))
+                textSize = 9.5f
+                typeface = android.graphics.Typeface.MONOSPACE
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                setPadding((8 * density).toInt(), 0, (8 * density).toInt(), 0)
+            }
+            container.addView(emptyTv)
+            return
+        }
+
+        val activeSlotId = when (activeEffectCategory) {
+            EffectStudioEngine.EffectCategory.OPTICS,
+            EffectStudioEngine.EffectCategory.RETRO,
+            EffectStudioEngine.EffectCategory.ART_TOON -> activeStyleEffectId
+            EffectStudioEngine.EffectCategory.LIGHTS,
+            EffectStudioEngine.EffectCategory.NATURE -> activeAtmosEffectId
+            EffectStudioEngine.EffectCategory.BEAUTY -> activeBeautyEffectId
+        }
+
+        specs.forEachIndexed { idx, spec ->
+            val isActive = (spec.id == activeSlotId)
+            val chip = TextView(this).apply {
+                text = spec.label
+                gravity = android.view.Gravity.CENTER
+                textSize = 9.5f
+                typeface = android.graphics.Typeface.MONOSPACE
+                setTypeface(typeface, if (isActive) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
+                setPadding((11 * density).toInt(), 0, (11 * density).toInt(), 0)
+                setBackgroundResource(if (isActive) R.drawable.bg_cinema_button_active else R.drawable.bg_cinema_button_inactive)
+                setTextColor(Color.parseColor(if (isActive) "#0F172A" else "#CBD5E1"))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    (32 * density).toInt()
+                ).apply {
+                    if (idx > 0) marginStart = (6 * density).toInt()
+                }
+                setOnClickListener { toggleOrSelectStackedEffect(spec.id) }
+            }
+            container.addView(chip)
+            dynamicEffectChips.add(chip to spec.id)
             if (isActive) {
-                btn.setBackgroundResource(R.drawable.bg_cinema_button_active)
-                btn.setTextColor(Color.parseColor("#0F172A"))
-                scrollChipIntoView(viewBinding.effectsStudioDrawer.scrollToonStrip, btn)
-            } else {
-                btn.setBackgroundResource(R.drawable.bg_cinema_button_inactive)
-                btn.setTextColor(Color.parseColor("#94A3B8"))
+                scrollChipIntoView(d.scrollEffectsStrip, chip)
             }
         }
     }
 
-    private fun setShootingEffect(effectId: String, showNotice: Boolean = true) {
+    private fun toggleOrSelectStackedEffect(effectId: String, showNotice: Boolean = true) {
+        val spec = EffectStudioEngine.findById(effectId)
+        if (spec == null) {
+            clearAllStackedEffects(showNotice)
+            return
+        }
+        val maxSlots = EffectStudioEngine.maxActiveSlotsForMode(cameraMode.name)
+        if (maxSlots <= 0) {
+            showHudNotice("Effects paused in ${cameraMode.name} mode")
+            return
+        }
+        if (!EffectStudioEngine.isAllowedInMode(spec, cameraMode.name)) {
+            showHudNotice("${spec.label} is unavailable in ${cameraMode.name}")
+            return
+        }
+
+        // Toggle OFF if already active and already focused; otherwise activate/focus
+        val currentlyInSlot = when (spec.slot) {
+            EffectStudioEngine.StackSlot.STYLE -> activeStyleEffectId
+            EffectStudioEngine.StackSlot.ATMOS -> activeAtmosEffectId
+            EffectStudioEngine.StackSlot.FACE -> activeBeautyEffectId
+        }
+        if (currentlyInSlot == effectId) {
+            if (focusedEffectId == effectId) {
+                // Tap active chip again -> toggle slot OFF cleanly
+                when (spec.slot) {
+                    EffectStudioEngine.StackSlot.STYLE -> activeStyleEffectId = "none"
+                    EffectStudioEngine.StackSlot.ATMOS -> activeAtmosEffectId = "none"
+                    EffectStudioEngine.StackSlot.FACE -> activeBeautyEffectId = "none"
+                }
+                focusedEffectId = resolveFocusedEffectId()
+                applyStackedEffectsToEngine(showNotice, "${spec.label} OFF")
+                return
+            } else {
+                focusedEffectId = effectId
+                activeEffectParamIdx = 0
+                refreshEffectsDialDockUI(syncWheelValue = true)
+                return
+            }
+        }
+
+        // Enforce Smart Slot Cap (Photo = 3 Slots, Video = 2 Slots, Slow-Mo = 1 Slot)
+        val replacingExistingSlot = (currentlyInSlot != "none")
+        if (!replacingExistingSlot && activeEffectSlotCount() >= maxSlots) {
+            // Free oldest non-target slot cleanly so user never hits a dead end
+            when {
+                spec.slot != EffectStudioEngine.StackSlot.FACE && activeBeautyEffectId != "none" -> activeBeautyEffectId = "none"
+                spec.slot != EffectStudioEngine.StackSlot.ATMOS && activeAtmosEffectId != "none" -> activeAtmosEffectId = "none"
+                spec.slot != EffectStudioEngine.StackSlot.STYLE && activeStyleEffectId != "none" -> activeStyleEffectId = "none"
+            }
+        }
+
+        when (spec.slot) {
+            EffectStudioEngine.StackSlot.STYLE -> activeStyleEffectId = effectId
+            EffectStudioEngine.StackSlot.ATMOS -> activeAtmosEffectId = effectId
+            EffectStudioEngine.StackSlot.FACE -> activeBeautyEffectId = effectId
+        }
+        focusedEffectId = effectId
+        activeEffectCategory = spec.category
+        activeEffectParamIdx = 0
+        isLastActionCreative = true
+        val params = getEffectParamsArray(effectId)
+        if (spec.slot == EffectStudioEngine.StackSlot.STYLE) {
+            activeEffectIntensity = (params[0] / 100f).coerceIn(0f, 1f)
+        }
+        window.decorView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        applyStackedEffectsToEngine(showNotice, "${spec.label} ON")
+    }
+
+    private fun applyCinemaCombo(combo: EffectStudioEngine.CinemaComboPreset) {
+        val maxSlots = EffectStudioEngine.maxActiveSlotsForMode(cameraMode.name)
+        if (maxSlots <= 0) {
+            showHudNotice("Effects paused in ${cameraMode.name} mode")
+            return
+        }
+        activeStyleEffectId = "none"
+        activeAtmosEffectId = "none"
+        activeBeautyEffectId = "none"
+
+        var used = 0
+        fun tryEnable(id: String) {
+            if (id == "none" || used >= maxSlots) return
+            val spec = EffectStudioEngine.findById(id) ?: return
+            if (!EffectStudioEngine.isAllowedInMode(spec, cameraMode.name)) return
+            when (spec.slot) {
+                EffectStudioEngine.StackSlot.STYLE -> activeStyleEffectId = id
+                EffectStudioEngine.StackSlot.ATMOS -> activeAtmosEffectId = id
+                EffectStudioEngine.StackSlot.FACE -> activeBeautyEffectId = id
+            }
+            used++
+        }
+        tryEnable(combo.atmosId)
+        tryEnable(combo.styleId)
+        tryEnable(combo.beautyId)
+
+        focusedEffectId = resolveFocusedEffectId()
+        focusedEffectId?.let { id ->
+            EffectStudioEngine.findById(id)?.let { activeEffectCategory = it.category }
+        }
+        activeEffectParamIdx = 0
+        applyStackedEffectsToEngine(showNotice = true, noticeMsg = "COMBO: ${combo.name}")
+    }
+
+    private fun showEffectCombosDialog() {
+        val combos = EffectStudioEngine.cinemaCombos
+        val items = combos.map { "${it.name}  —  ${it.subtitle}" }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("CINEMA EFFECT COMBOS")
+            .setItems(items) { _, which ->
+                applyCinemaCombo(combos[which])
+            }
+            .setNegativeButton("CANCEL", null)
+            .show()
+    }
+
+    private fun clearActiveEffectSlot() {
+        val target = resolveFocusedEffectId()
+        if (target == null) {
+            showHudNotice("No active effect in this slot")
+            return
+        }
+        val spec = EffectStudioEngine.findById(target)
+        when (spec?.slot) {
+            EffectStudioEngine.StackSlot.STYLE -> activeStyleEffectId = "none"
+            EffectStudioEngine.StackSlot.ATMOS -> activeAtmosEffectId = "none"
+            EffectStudioEngine.StackSlot.FACE -> activeBeautyEffectId = "none"
+            null -> activeStyleEffectId = "none"
+        }
+        focusedEffectId = resolveFocusedEffectId()
+        applyStackedEffectsToEngine(showNotice = true, noticeMsg = "${spec?.label ?: "Slot"} OFF")
+    }
+
+    private fun clearAllStackedEffects(showNotice: Boolean = true) {
+        activeStyleEffectId = "none"
+        activeAtmosEffectId = "none"
+        activeBeautyEffectId = "none"
+        focusedEffectId = null
+        activeEffectParamIdx = 0
+        applyStackedEffectsToEngine(showNotice, "All Effects OFF")
+    }
+
+    private fun applyStackedEffectsToEngine(showNotice: Boolean, noticeMsg: String) {
         val prevEffectId = currentShootingEffect
-        currentShootingEffect = effectId
-        val isArtEffect = artEffectIds.contains(effectId)
-        val isToonEffect = toonEffectIds.contains(effectId)
-        currentTextureEffectIndex = getModeFilteredShootingEffects().indexOf(effectId).coerceAtLeast(0)
-        if (showNotice) {
-            if (isToonEffect) {
-                currentCreativeTarget = CreativeTarget.TOON
-            } else if (isArtEffect) {
-                currentCreativeTarget = CreativeTarget.ART
-            } else if (effectId != "none") {
-                currentCreativeTarget = CreativeTarget.EFFECTS
-            }
-            isLastActionCreative = true
-        }
-        viewBinding.proOverlayView.activeShootingEffect = effectId
+        currentShootingEffect = activeStyleEffectId
+        viewBinding.proOverlayView.activeShootingEffect = activeStyleEffectId
         syncComicFrameOverlayState()
-        if (effectId != "motion_blur") {
+
+        if (activeStyleEffectId != "motion_blur") {
             motionBlurProcessor.reset()
             latestMotionMetrics = MotionBlurProcessor.MotionMetrics.IDLE
             openGLProcessor?.setMotionBlurVector(1f, 0f, 0.18f)
             viewBinding.proOverlayView.updateMotionBlurTelemetry(0f, 1f, 0f, "1/60s")
         }
-        if (!isStylizedLiveEffect(effectId) && !isComicFilterPreset(currentFilterName)) {
+        if (!isStylizedLiveEffect(activeStyleEffectId) && !isComicFilterPreset(currentFilterName)) {
             viewBinding.proOverlayView.updateProcessedEffectBitmap(null)
         }
-        viewBinding.proOverlayView.enableVignette = (effectId == "vignette")
+        viewBinding.proOverlayView.enableVignette = (activeStyleEffectId == "vignette")
+        viewBinding.proOverlayView.enableFilmGrain = (activeStyleEffectId == "film_grain")
+        viewBinding.proOverlayView.enableCineFlare = (activeAtmosEffectId == "anamorphic_flare")
 
-        isUpdatingEffectSwitches = true
-        try {
-            val isGrain = (effectId == "film_grain")
-            viewBinding.effectsStudioDrawer.switchFilmGrain.isChecked = isGrain
-            viewBinding.proOverlayView.enableFilmGrain = isGrain
-
-            val isFlare = (effectId == "anamorphic_flare")
-            viewBinding.effectsStudioDrawer.switchCineFlare.isChecked = isFlare
-            viewBinding.proOverlayView.enableCineFlare = isFlare
-        } finally {
-            isUpdatingEffectSwitches = false
-        }
         syncAllStateToOpenGLProcessor()
 
         dollyZoomAnimator?.cancel()
         dollyZoomAnimator = null
-        if (effectId != "action_stabilization" && effectId != "hyperlapse") {
+        if (activeStyleEffectId != "action_stabilization" && activeStyleEffectId != "hyperlapse") {
             viewBinding.viewFinder.rotation = 0f
         }
-
         val deSqueezeFactor = parseDeSqueezeFactor(currentDeSqueeze)
         val baseScaleY = if (!isPreviewCameraEffectActive && deSqueezeFactor > 1.01f) 1f / deSqueezeFactor else 1f
-        if (effectId == "dolly_zoom" && !isPreviewCameraEffectActive) {
+        if (activeStyleEffectId == "dolly_zoom" && !isPreviewCameraEffectActive) {
             dollyZoomAnimator = android.animation.ValueAnimator.ofFloat(1.0f, 1.36f).apply {
                 duration = 1600L
                 repeatMode = android.animation.ValueAnimator.REVERSE
@@ -5637,8 +6409,8 @@ class MainActivity : AppCompatActivity() {
             val cropScale = if (isPreviewCameraEffectActive) {
                 1.0f
             } else {
-                when (effectId) {
-                    "macro_focus" -> 1.26f
+                when (activeStyleEffectId) {
+                    "macro_focus" -> 1.24f
                     "action_stabilization" -> 1.15f
                     "hyperlapse" -> 1.10f
                     else -> eisZoom
@@ -5647,19 +6419,175 @@ class MainActivity : AppCompatActivity() {
             viewBinding.viewFinder.animate().scaleX(cropScale).scaleY(cropScale * baseScaleY).setDuration(180).start()
         }
 
-        // Rebind Camera2 high-FPS target range when toggling Slow-Motion effect in Video mode
-        val slowMoChanged = (prevEffectId == "slow_motion_120_240") != (effectId == "slow_motion_120_240")
+        val slowMoChanged = (prevEffectId == "slow_motion_120_240") != (activeStyleEffectId == "slow_motion_120_240")
         if (slowMoChanged && recording == null && cameraProvider != null && (cameraMode == CameraMode.VIDEO || cameraMode == CameraMode.SLOW_MO)) {
             bindCameraUseCases()
         }
 
         applyLivePreviewColorMatrix()
-        updateShootingEffectButtons()
-        updateEffectIntensityVisibility()
+        rebuildEffectCategoryChips()
+        refreshEffectsDialDockUI(syncWheelValue = true)
         updateCreativeStatusUI()
         syncStylizeLoopState()
         if (showNotice) {
-            showHudNotice("Effect: ${getShootingEffectLabel(effectId)}")
+            showHudNotice(noticeMsg)
+        }
+    }
+
+    private fun refreshEffectsDialDockUI(syncWheelValue: Boolean) {
+        val d = viewBinding.effectsStudioDrawer
+        val tabs = listOf(
+            d.btnEffTabOptics to EffectStudioEngine.EffectCategory.OPTICS,
+            d.btnEffTabLights to EffectStudioEngine.EffectCategory.LIGHTS,
+            d.btnEffTabNature to EffectStudioEngine.EffectCategory.NATURE,
+            d.btnEffTabBeauty to EffectStudioEngine.EffectCategory.BEAUTY,
+            d.btnEffTabRetro to EffectStudioEngine.EffectCategory.RETRO,
+            d.btnEffTabArt to EffectStudioEngine.EffectCategory.ART_TOON
+        )
+        for ((tabBtn, cat) in tabs) {
+            val isSelected = (cat == activeEffectCategory)
+            val hasActiveInCat = listOf(activeStyleEffectId, activeAtmosEffectId, activeBeautyEffectId)
+                .any { id -> id != "none" && EffectStudioEngine.findById(id)?.category == cat }
+            tabBtn.text = if (hasActiveInCat) "${cat.label}•" else cat.label
+            tabBtn.setBackgroundResource(if (isSelected) R.drawable.bg_cinema_button_active else R.drawable.bg_cinema_button_inactive)
+            tabBtn.setTextColor(Color.parseColor(if (isSelected) "#0F172A" else if (hasActiveInCat) "#38BDF8" else "#94A3B8"))
+        }
+
+        val maxSlots = EffectStudioEngine.maxActiveSlotsForMode(cameraMode.name)
+        val activeNames = mutableListOf<String>()
+        if (activeStyleEffectId != "none") activeNames.add(getShootingEffectLabel(activeStyleEffectId))
+        if (activeAtmosEffectId != "none") activeNames.add(getShootingEffectLabel(activeAtmosEffectId))
+        if (activeBeautyEffectId != "none") activeNames.add(getShootingEffectLabel(activeBeautyEffectId))
+        val modeSuffix = when (cameraMode) {
+            CameraMode.VIDEO -> " VID"
+            CameraMode.SLOW_MO -> " SLO"
+            else -> ""
+        }
+        val thermalTag = if (currentThermalEffectScale() < 0.99f) " · ECO" else ""
+        d.tvEffectStackStatus.text = if (activeNames.isEmpty()) {
+            "0/$maxSlots$modeSuffix SLOTS · TAP AN EFFECT"
+        } else {
+            "${activeNames.size}/$maxSlots$modeSuffix · ${activeNames.joinToString(" + ")}$thermalTag"
+        }
+        d.tvEffectStackStatus.setTextColor(Color.parseColor(if (activeNames.isEmpty()) "#94A3B8" else "#38BDF8"))
+
+        val focusedId = resolveFocusedEffectId()
+        val spec = if (focusedId != null) EffectStudioEngine.findById(focusedId) else null
+        if (spec == null || focusedId == null) {
+            d.layoutEffectParamRow.visibility = View.GONE
+            d.effectDialWheel.visibility = View.GONE
+            return
+        }
+
+        d.layoutEffectParamRow.visibility = View.VISIBLE
+        d.effectDialWheel.visibility = View.VISIBLE
+        val params = getEffectParamsArray(focusedId)
+        val paramBtns = listOf(d.btnEffParam0, d.btnEffParam1, d.btnEffParam2, d.btnEffParam3)
+        for (i in 0..3) {
+            val pDef = spec.params[i]
+            val curVal = params[i]
+            val btn = paramBtns[i]
+            val isSelected = (i == activeEffectParamIdx)
+            val valStr = if (pDef.min < 0 && curVal > 0) "+$curVal${pDef.suffix}" else "$curVal${pDef.suffix}"
+            btn.text = "${pDef.shortLabel} $valStr"
+            btn.setBackgroundResource(if (isSelected) R.drawable.bg_cinema_button_active else R.drawable.bg_cinema_button_inactive)
+            btn.setTextColor(Color.parseColor(if (isSelected) "#0F172A" else if (curVal != pDef.defaultVal) pDef.accentHex else "#CBD5E1"))
+        }
+
+        if (syncWheelValue) {
+            val pDef = spec.params[activeEffectParamIdx.coerceIn(0, 3)]
+            isUpdatingEffectWheel = true
+            d.effectDialWheel.configure(
+                label = "${spec.label} · ${pDef.fullLabel}",
+                minVal = pDef.min,
+                maxVal = pDef.max,
+                neutralVal = pDef.defaultVal,
+                currentVal = params[activeEffectParamIdx.coerceIn(0, 3)],
+                suffix = pDef.suffix,
+                accentColor = Color.parseColor(pDef.accentHex),
+                targetHint = null,
+                targetLocked = false
+            )
+            isUpdatingEffectWheel = false
+        }
+    }
+
+    private fun enforceModeEffectCompatibility(mode: CameraMode) {
+        val maxSlots = EffectStudioEngine.maxActiveSlotsForMode(mode.name)
+        if (maxSlots <= 0) {
+            if (hasAnyStackedEffect()) {
+                pausedStyleForMode = activeStyleEffectId
+                pausedAtmosForMode = activeAtmosEffectId
+                pausedBeautyForMode = activeBeautyEffectId
+                activeStyleEffectId = "none"
+                activeAtmosEffectId = "none"
+                activeBeautyEffectId = "none"
+                focusedEffectId = null
+            }
+        } else {
+            // Auto-restore effects that were auto-paused by PANORAMA / AR_LENS when returning to PHOTO/VIDEO
+            if (pausedStyleForMode != null || pausedAtmosForMode != null || pausedBeautyForMode != null) {
+                activeStyleEffectId = pausedStyleForMode ?: "none"
+                activeAtmosEffectId = pausedAtmosForMode ?: "none"
+                activeBeautyEffectId = pausedBeautyForMode ?: "none"
+                pausedStyleForMode = null
+                pausedAtmosForMode = null
+                pausedBeautyForMode = null
+            }
+            // Smart swap portrait_bokeh <-> video_bokeh across Photo <-> Video
+            if (mode == CameraMode.VIDEO && activeStyleEffectId == "portrait_bokeh") {
+                activeStyleEffectId = "video_bokeh"
+            } else if (mode == CameraMode.PHOTO && activeStyleEffectId == "video_bokeh") {
+                activeStyleEffectId = "portrait_bokeh"
+            }
+            // Drop any effect incompatible with the target mode
+            if (activeStyleEffectId != "none") {
+                val s = EffectStudioEngine.findById(activeStyleEffectId)
+                if (s == null || !EffectStudioEngine.isAllowedInMode(s, mode.name)) activeStyleEffectId = "none"
+            }
+            if (activeAtmosEffectId != "none") {
+                val s = EffectStudioEngine.findById(activeAtmosEffectId)
+                if (s == null || !EffectStudioEngine.isAllowedInMode(s, mode.name)) activeAtmosEffectId = "none"
+            }
+            if (activeBeautyEffectId != "none") {
+                val s = EffectStudioEngine.findById(activeBeautyEffectId)
+                if (s == null || !EffectStudioEngine.isAllowedInMode(s, mode.name)) activeBeautyEffectId = "none"
+            }
+            // Enforce slot cap (Video = 2 slots, Slow-Mo = 1 slot)
+            while (activeEffectSlotCount() > maxSlots) {
+                when {
+                    activeBeautyEffectId != "none" -> activeBeautyEffectId = "none"
+                    activeStyleEffectId != "none" -> activeStyleEffectId = "none"
+                    else -> activeAtmosEffectId = "none"
+                }
+            }
+            focusedEffectId = resolveFocusedEffectId()
+        }
+        currentShootingEffect = activeStyleEffectId
+        viewBinding.proOverlayView.activeShootingEffect = activeStyleEffectId
+        rebuildEffectCategoryChips()
+        refreshEffectsDialDockUI(syncWheelValue = true)
+        updateCreativeStatusUI()
+        syncAllStateToOpenGLProcessor()
+    }
+
+    private fun updateShootingEffectButtons() {
+        rebuildEffectCategoryChips()
+        refreshEffectsDialDockUI(syncWheelValue = false)
+    }
+
+    private fun setShootingEffect(effectId: String, showNotice: Boolean = true) {
+        if (effectId == "none") {
+            clearAllStackedEffects(showNotice)
+            return
+        }
+        val spec = EffectStudioEngine.findById(effectId)
+        if (spec != null) {
+            toggleOrSelectStackedEffect(effectId, showNotice)
+        } else {
+            activeStyleEffectId = effectId
+            focusedEffectId = effectId
+            applyStackedEffectsToEngine(showNotice, "Effect: ${getShootingEffectLabel(effectId)}")
         }
     }
 
@@ -6695,8 +7623,7 @@ class MainActivity : AppCompatActivity() {
         val isVisible = viewBinding.proStudioDrawer.root.visibility == View.VISIBLE
         viewBinding.proStudioDrawer.root.visibility = if (isVisible) View.GONE else View.VISIBLE
         if (!isVisible) {
-            viewBinding.effectsStudioDrawer.root.visibility = View.GONE
-            isLastActionCreative = false
+            setEffectsDrawerVisible(false)
             selectShelfTab(currentShelfTab)
         }
     }
@@ -7292,7 +8219,9 @@ class MainActivity : AppCompatActivity() {
             cameraMode == CameraMode.PORTRAIT ||
             isMultiCamPipEnabled && viewBinding.pipCardContainer.visibility == View.VISIBLE ||
             currentFilterName != "normal" ||
+            hasNonNeutralFilterLab() ||
             currentShootingEffect != "none" ||
+            hasAnyStackedEffect() ||
             viewBinding.proOverlayView.liveBrightnessPercent != 0 ||
             viewBinding.proOverlayView.liveContrastPercent != 0 ||
             viewBinding.proOverlayView.liveSaturationPercent != 0 ||
@@ -7954,16 +8883,14 @@ class MainActivity : AppCompatActivity() {
 
                 val needsFilmGrade = !isComicFilterPreset(currentFilterName) && (
                     currentFilterName != "normal" ||
-                    viewBinding.proOverlayView.liveBrightnessPercent != 0 ||
-                    viewBinding.proOverlayView.liveContrastPercent != 0 ||
-                    viewBinding.proOverlayView.liveSaturationPercent != 0 ||
+                    hasNonNeutralFilterLab() ||
                     viewBinding.proOverlayView.enableFilmGrain ||
                     viewBinding.proOverlayView.enableVignette ||
                     viewBinding.proOverlayView.enableCineFlare
                 )
                 if (needsFilmGrade) {
-                    val wantGrain = viewBinding.proOverlayView.enableFilmGrain || currentFilterName == "ilford_grain"
-                    val wantVig = viewBinding.proOverlayView.enableVignette
+                    val wantGrain = viewBinding.proOverlayView.enableFilmGrain || currentFilterName == "ilford_grain" || labGrain > 0
+                    val wantVig = viewBinding.proOverlayView.enableVignette || labVignette > 0
                     val wantFlare = viewBinding.proOverlayView.enableCineFlare && currentShootingEffect != "anamorphic_flare"
                     val gpuGraded = try {
                         getOrInitProGpuRenderer().renderFilmicGrade(
@@ -7971,12 +8898,21 @@ class MainActivity : AppCompatActivity() {
                             params = ProGpuPhotoRenderer.FilmGradeParams(
                                 filterId = currentFilterName,
                                 colorMatrix20 = buildActiveColorMatrix(includeEffectColorLook = false, includeLiveSliders = false).array,
-                                brightnessPercent = viewBinding.proOverlayView.liveBrightnessPercent,
-                                contrastPercent = viewBinding.proOverlayView.liveContrastPercent,
-                                saturationPercent = viewBinding.proOverlayView.liveSaturationPercent,
+                                filterIntensity = labFilterIntensity,
+                                brightnessPercent = labBrightness,
+                                contrastPercent = labContrast,
+                                saturationValue = labSaturation,
+                                temperature = labTemperature,
+                                tint = labTint,
+                                highlights = labHighlights,
+                                shadows = labShadows,
+                                sharpness = labSharpness,
+                                fade = labFade,
+                                vignette = labVignette,
+                                grain = labGrain,
                                 clarityAmount = if (currentFilterName != "normal") 0.14f else 0.0f,
-                                grainAmount = if (wantGrain) 0.14f else 0f,
-                                vignetteAmount = if (wantVig) 0.55f else 0f,
+                                grainAmount = if (viewBinding.proOverlayView.enableFilmGrain || currentFilterName == "ilford_grain") 0.14f else 0f,
+                                vignetteAmount = if (viewBinding.proOverlayView.enableVignette) 0.55f else 0f,
                                 anamorphicFlareAmount = if (wantFlare) 0.72f else 0f
                             )
                         )
@@ -8267,10 +9203,12 @@ class MainActivity : AppCompatActivity() {
                 "pastel_chalk", "halftone_print", "cyanotype", "woodcut_engraving",
                 "lithograph", "prism_refraction", "solarize",
                 "neon_edge", "thermal_vision", "clay_vinyl_3d" -> {
+                    val styleNorm = EffectStudioEngine.normalizeParams(currentShootingEffect, getEffectParamsArray(currentShootingEffect))
+                    val resolvedEffectId = EffectStudioEngine.resolvePhotoRendererId(currentShootingEffect, styleNorm[3])
                     val proArt = try {
                         getOrInitProGpuRenderer().renderCreativeEffect(
                             sourceBitmap = finalBmp,
-                            effectId = currentShootingEffect,
+                            effectId = resolvedEffectId,
                             intensity = effInt,
                             halftoneDensity = comicHalftoneDensity,
                             halftoneDotSize = comicHalftoneDotSize
@@ -8278,7 +9216,7 @@ class MainActivity : AppCompatActivity() {
                     } catch (_: Throwable) {
                         null
                     }
-                    val styledBmp = proArt ?: renderStylizedEffectBitmap(finalBmp, currentShootingEffect, forLivePreview = false)
+                    val styledBmp = proArt ?: renderStylizedEffectBitmap(finalBmp, resolvedEffectId, forLivePreview = false)
                     canvas.drawBitmap(styledBmp, null, RectF(0f, 0f, fw, fh), Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
                     if (styledBmp != finalBmp && !styledBmp.isRecycled) styledBmp.recycle()
                 }
@@ -8289,10 +9227,12 @@ class MainActivity : AppCompatActivity() {
                 }
                 "cel_shaded_studio", "graphic_novel_noir", "noir_graphic_novel", "manga_ink", "pop_art_print",
                 "line_art_minimalist", "ligne_claire" -> {
+                    val styleNorm = EffectStudioEngine.normalizeParams(currentShootingEffect, getEffectParamsArray(currentShootingEffect))
+                    val resolvedEffectId = EffectStudioEngine.resolvePhotoRendererId(currentShootingEffect, styleNorm[3])
                     val proToon = try {
                         getOrInitProGpuRenderer().renderCreativeEffect(
                             sourceBitmap = finalBmp,
-                            effectId = currentShootingEffect,
+                            effectId = resolvedEffectId,
                             intensity = effInt,
                             halftoneDensity = comicHalftoneDensity,
                             halftoneDotSize = comicHalftoneDotSize
@@ -8301,11 +9241,11 @@ class MainActivity : AppCompatActivity() {
                         null
                     }
                     val gpuToon = proToon ?: try {
-                        filterManager.applyToonEffectToBitmap(finalBmp, currentShootingEffect, effInt)
+                        filterManager.applyToonEffectToBitmap(finalBmp, resolvedEffectId, effInt)
                     } catch (_: Throwable) {
                         null
                     }
-                    val styledBmp = gpuToon ?: renderStylizedEffectBitmap(finalBmp, currentShootingEffect, forLivePreview = false)
+                    val styledBmp = gpuToon ?: renderStylizedEffectBitmap(finalBmp, resolvedEffectId, forLivePreview = false)
                     canvas.drawBitmap(styledBmp, null, RectF(0f, 0f, fw, fh), Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
                     if (styledBmp != finalBmp && !styledBmp.isRecycled) styledBmp.recycle()
                 }
@@ -8315,6 +9255,39 @@ class MainActivity : AppCompatActivity() {
                     canvas.drawBitmap(copy, 0f, 0f, Paint(Paint.ANTI_ALIAS_FLAG).apply { colorFilter = ColorMatrixColorFilter(smCm) })
                     copy.recycle()
                 }
+            }
+
+            // Bake Slot 2 GPU Optical Lights (Halation / Anamorphic Flare / Prism / Neon Rim) + Slot 2 Nature & Slot 3 Beauty 1:1 onto full-res JPEG
+            if (activeAtmosEffectId in setOf("soft_halation", "anamorphic_flare", "prism_refraction", "neon_edge")) {
+                val atmosNorm = EffectStudioEngine.normalizeParams(activeAtmosEffectId, getEffectParamsArray(activeAtmosEffectId))
+                val proAtmos = try {
+                    getOrInitProGpuRenderer().renderCreativeEffect(
+                        sourceBitmap = finalBmp,
+                        effectId = activeAtmosEffectId,
+                        intensity = atmosNorm[0]
+                    )
+                } catch (_: Throwable) {
+                    null
+                }
+                if (proAtmos != null) {
+                    canvas.drawBitmap(proAtmos, null, RectF(0f, 0f, fw, fh), Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+                    if (proAtmos != finalBmp && !proAtmos.isRecycled) proAtmos.recycle()
+                    if (activeAtmosEffectId == "anamorphic_flare") gpuBakedFlare = true
+                }
+            }
+            if (hasAnyStackedEffect()) {
+                val styleNorm = EffectStudioEngine.normalizeParams(activeStyleEffectId, getEffectParamsArray(activeStyleEffectId))
+                val atmosNorm = EffectStudioEngine.normalizeParams(activeAtmosEffectId, getEffectParamsArray(activeAtmosEffectId))
+                val beautyNorm = EffectStudioEngine.normalizeParams(activeBeautyEffectId, getEffectParamsArray(activeBeautyEffectId))
+                EffectStudioEngine.renderStackedEffectsOnPhoto(
+                    target = finalBmp,
+                    styleId = activeStyleEffectId,
+                    styleNorm = styleNorm,
+                    atmosId = activeAtmosEffectId,
+                    atmosNorm = atmosNorm,
+                    beautyId = activeBeautyEffectId,
+                    beautyNorm = beautyNorm
+                )
             }
 
             // Bake Highlight-Reactive Anamorphic Flare streaks if not already rendered by Pro GPU pass
@@ -8856,7 +9829,7 @@ class MainActivity : AppCompatActivity() {
 
         val isVideoType = mode == CameraMode.VIDEO || mode == CameraMode.SLOW_MO
         viewBinding.recordingTimer.visibility = View.VISIBLE
-        viewBinding.zoomControls.visibility = if (mode == CameraMode.AR_LENS) View.GONE else View.VISIBLE
+        viewBinding.zoomControls.visibility = if (mode == CameraMode.AR_LENS || isFilterDialDockOpen()) View.GONE else View.VISIBLE
         // Top bar simplicity: Flash always visible; Effects ONLY in Photo/Video modes (hidden in AR); other settings live in right floating bar
         viewBinding.btnFilter.visibility = if (mode == CameraMode.AR_LENS) View.GONE else View.VISIBLE
         viewBinding.layoutBtnGuide.visibility = View.GONE
@@ -8868,7 +9841,7 @@ class MainActivity : AppCompatActivity() {
         viewBinding.arLensModeDock.root.visibility = View.GONE
 
         if (mode == CameraMode.AR_LENS) {
-            viewBinding.effectsStudioDrawer.root.visibility = View.GONE
+            setEffectsDrawerVisible(false)
             viewBinding.proStudioDrawer.root.visibility = View.GONE
             viewBinding.layoutGuideFloatingBar.visibility = View.GONE
             updateCaptureButtonVisual(isRecordingActive = false)
@@ -8948,16 +9921,8 @@ class MainActivity : AppCompatActivity() {
             refreshFloatingModeMenu()
         }
 
-        if (!isVideoType && videoOnlyEffectIds.contains(currentShootingEffect)) {
-            setShootingEffect("none")
-        } else if (isVideoType && photoOnlyEffectIds.contains(currentShootingEffect)) {
-            setShootingEffect("none")
-        } else {
-            updateShootingEffectButtons()
-        }
-
+        enforceModeEffectCompatibility(mode)
         openGLProcessor?.setNightBoost(mode == CameraMode.NIGHT || currentShootingEffect == "night_sight")
-        updateArtStripModeOrder()
         applyLivePreviewColorMatrix()
         bindCameraUseCases()
     }
@@ -9314,27 +10279,16 @@ class MainActivity : AppCompatActivity() {
     private fun navigateNextEffectOrFilter() {
         when (currentCreativeTarget) {
             CreativeTarget.EFFECTS -> {
-                val modeEffects = getModeFilteredShootingEffects()
-                val currentIdx = modeEffects.indexOf(currentShootingEffect)
-                val safeIdx = if (currentIdx >= 0) currentIdx else 0
-                val nextIdx = (safeIdx + 1) % modeEffects.size
-                setShootingEffect(modeEffects[nextIdx])
+                val catSpecs = EffectStudioEngine.effectsForCategoryAndMode(activeEffectCategory, cameraMode.name)
+                if (catSpecs.isNotEmpty()) {
+                    val curId = resolveFocusedEffectId()
+                    val curIdx = catSpecs.indexOfFirst { it.id == curId }
+                    val nextSpec = catSpecs[(curIdx + 1) % catSpecs.size]
+                    toggleOrSelectStackedEffect(nextSpec.id)
+                }
             }
-            CreativeTarget.ART -> {
-                val artList = getModeOrderedArtEffects()
-                val currentIdx = artList.indexOf(currentShootingEffect)
-                val safeIdx = if (currentIdx >= 0) currentIdx else 0
-                val nextIdx = (safeIdx + 1) % artList.size
-                setShootingEffect(artList[nextIdx])
-            }
-            CreativeTarget.TOON -> {
-                val currentIdx = toonStyleOrder.indexOf(currentShootingEffect)
-                val safeIdx = if (currentIdx >= 0) currentIdx else 0
-                val nextIdx = (safeIdx + 1) % toonStyleOrder.size
-                setShootingEffect(toonStyleOrder[nextIdx])
-            }
-            else -> {
-                val currentIdx = filterPresetOrder.indexOf(currentFilterName)
+            CreativeTarget.FILTERS -> {
+                val currentIdx = filterPresetOrder.indexOf(activeSavedRecipeId ?: currentFilterName)
                 val safeIdx = if (currentIdx >= 0) currentIdx else 0
                 val nextIdx = (safeIdx + 1) % filterPresetOrder.size
                 setFilterPreset(filterPresetOrder[nextIdx])
@@ -9346,27 +10300,16 @@ class MainActivity : AppCompatActivity() {
     private fun navigatePreviousEffectOrFilter() {
         when (currentCreativeTarget) {
             CreativeTarget.EFFECTS -> {
-                val modeEffects = getModeFilteredShootingEffects()
-                val currentIdx = modeEffects.indexOf(currentShootingEffect)
-                val safeIdx = if (currentIdx >= 0) currentIdx else 0
-                val prevIdx = if (safeIdx <= 0) modeEffects.size - 1 else safeIdx - 1
-                setShootingEffect(modeEffects[prevIdx])
+                val catSpecs = EffectStudioEngine.effectsForCategoryAndMode(activeEffectCategory, cameraMode.name)
+                if (catSpecs.isNotEmpty()) {
+                    val curId = resolveFocusedEffectId()
+                    val curIdx = catSpecs.indexOfFirst { it.id == curId }
+                    val prevIdx = if (curIdx <= 0) catSpecs.size - 1 else curIdx - 1
+                    toggleOrSelectStackedEffect(catSpecs[prevIdx].id)
+                }
             }
-            CreativeTarget.ART -> {
-                val artList = getModeOrderedArtEffects()
-                val currentIdx = artList.indexOf(currentShootingEffect)
-                val safeIdx = if (currentIdx >= 0) currentIdx else 0
-                val prevIdx = if (safeIdx <= 0) artList.size - 1 else safeIdx - 1
-                setShootingEffect(artList[prevIdx])
-            }
-            CreativeTarget.TOON -> {
-                val currentIdx = toonStyleOrder.indexOf(currentShootingEffect)
-                val safeIdx = if (currentIdx >= 0) currentIdx else 0
-                val prevIdx = if (safeIdx <= 0) toonStyleOrder.size - 1 else safeIdx - 1
-                setShootingEffect(toonStyleOrder[prevIdx])
-            }
-            else -> {
-                val currentIdx = filterPresetOrder.indexOf(currentFilterName)
+            CreativeTarget.FILTERS -> {
+                val currentIdx = filterPresetOrder.indexOf(activeSavedRecipeId ?: currentFilterName)
                 val safeIdx = if (currentIdx >= 0) currentIdx else 0
                 val prevIdx = if (safeIdx <= 0) filterPresetOrder.size - 1 else safeIdx - 1
                 setFilterPreset(filterPresetOrder[prevIdx])
@@ -9426,8 +10369,7 @@ class MainActivity : AppCompatActivity() {
                         viewBinding.proStudioDrawer.root.visibility = View.GONE
                     }
                     viewBinding.effectsStudioDrawer.root.visibility == View.VISIBLE -> {
-                        viewBinding.effectsStudioDrawer.root.visibility = View.GONE
-                        isLastActionCreative = false
+                        setEffectsDrawerVisible(false)
                     }
                     activeFloatingSettingId != null -> {
                         activeFloatingSettingId = null
@@ -9808,15 +10750,14 @@ class MainActivity : AppCompatActivity() {
         setArLens("none", showNotice = false)
         setShootingEffect("none", showNotice = false)
 
-        // Live Adjustments: Brightness, Contrast, Saturation
+        // Live Adjustments: Brightness, Contrast, Saturation (synced 1:1 with Pro Filter Lab)
         viewBinding.proStudioDrawer.sbBrightness.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
                 if (fromUser) {
-                    val pct = progress - 100
-                    filterManager.setBrightnessPercent(pct)
-                    viewBinding.proOverlayView.liveBrightnessPercent = pct
-                    openGLProcessor?.setAdjustments(pct, viewBinding.proOverlayView.liveContrastPercent, viewBinding.proOverlayView.liveSaturationPercent)
-                    applyLivePreviewColorMatrix()
+                    labBrightness = (progress - 100).coerceIn(-100, 100)
+                    activeSavedRecipeId = null
+                    syncLabSlidersToViews()
+                    onFilterLabParamChanged()
                 }
             }
             override fun onStartTrackingTouch(sb: SeekBar?) {}
@@ -9826,11 +10767,10 @@ class MainActivity : AppCompatActivity() {
         viewBinding.proStudioDrawer.sbContrast.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
                 if (fromUser) {
-                    val pct = progress - 100
-                    filterManager.setContrastPercent(pct)
-                    viewBinding.proOverlayView.liveContrastPercent = pct
-                    openGLProcessor?.setAdjustments(viewBinding.proOverlayView.liveBrightnessPercent, pct, viewBinding.proOverlayView.liveSaturationPercent)
-                    applyLivePreviewColorMatrix()
+                    labContrast = (progress - 100).coerceIn(-100, 100)
+                    activeSavedRecipeId = null
+                    syncLabSlidersToViews()
+                    onFilterLabParamChanged()
                 }
             }
             override fun onStartTrackingTouch(sb: SeekBar?) {}
@@ -9840,11 +10780,10 @@ class MainActivity : AppCompatActivity() {
         viewBinding.proStudioDrawer.sbSaturation.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
                 if (fromUser) {
-                    val pct = progress - 100
-                    filterManager.setSaturationPercent(pct)
-                    viewBinding.proOverlayView.liveSaturationPercent = pct
-                    openGLProcessor?.setAdjustments(viewBinding.proOverlayView.liveBrightnessPercent, viewBinding.proOverlayView.liveContrastPercent, pct)
-                    applyLivePreviewColorMatrix()
+                    labSaturation = progress.coerceIn(0, 200)
+                    activeSavedRecipeId = null
+                    syncLabSlidersToViews()
+                    onFilterLabParamChanged()
                 }
             }
             override fun onStartTrackingTouch(sb: SeekBar?) {}
@@ -9916,7 +10855,8 @@ class MainActivity : AppCompatActivity() {
                     viewBinding.arFaceOverlayView.isPointOnArText(ev.rawX, ev.rawY) ||
                     (viewBinding.effectsStudioDrawer.root.visibility == View.VISIBLE && (
                         isPointInView(viewBinding.effectsStudioDrawer.layoutEffectsHeader, ev.rawX, ev.rawY) ||
-                        isPointInView(viewBinding.effectsStudioDrawer.layoutEffectsSubItems, ev.rawX, ev.rawY)
+                        isPointInView(viewBinding.effectsStudioDrawer.layoutFilterDialDock, ev.rawX, ev.rawY) ||
+                        isPointInView(viewBinding.effectsStudioDrawer.layoutEffectsDialDock, ev.rawX, ev.rawY)
                     )) ||
                     (viewBinding.layoutGuideFloatingBar.visibility == View.VISIBLE && (
                         isPointInView(viewBinding.scrollGuideChips, ev.rawX, ev.rawY) ||
@@ -10014,12 +10954,12 @@ class MainActivity : AppCompatActivity() {
                     }
                     if (viewBinding.effectsStudioDrawer.root.visibility == View.VISIBLE &&
                         !isPointInView(viewBinding.effectsStudioDrawer.layoutEffectsHeader, ev.rawX, ev.rawY) &&
-                        !isPointInView(viewBinding.effectsStudioDrawer.layoutEffectsSubItems, ev.rawX, ev.rawY) &&
+                        !isPointInView(viewBinding.effectsStudioDrawer.layoutFilterDialDock, ev.rawX, ev.rawY) &&
+                        !isPointInView(viewBinding.effectsStudioDrawer.layoutEffectsDialDock, ev.rawX, ev.rawY) &&
                         !isPointInView(viewBinding.btnFilter, ev.rawX, ev.rawY) &&
                         !isPointInView(viewBinding.modeScrollView, ev.rawX, ev.rawY)
                     ) {
-                        viewBinding.effectsStudioDrawer.root.visibility = View.GONE
-                        isLastActionCreative = false
+                        setEffectsDrawerVisible(false)
                         closedDrawer = true
                     }
                     if (viewBinding.arCalibrationDrawer.visibility == View.VISIBLE &&
@@ -10237,6 +11177,7 @@ class MainActivity : AppCompatActivity() {
         for (cl in injectedCustomLenses) {
             addCustomLensChipIfMissing(cl)
         }
+        loadSavedFilterRecipes()
     }
 
     private fun openCategoryGlbMenu(category: String = activeArFamily) {
@@ -10732,20 +11673,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // Creative Effect Intensity Slider (0% - 100%)
-        viewBinding.effectsStudioDrawer.sbEffectIntensity.progress = (activeEffectIntensity * 100f).toInt().coerceIn(0, 100)
-        viewBinding.effectsStudioDrawer.tvEffectIntensityVal.text = "${viewBinding.effectsStudioDrawer.sbEffectIntensity.progress}%"
-        viewBinding.effectsStudioDrawer.sbEffectIntensity.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
-                if (fromUser) {
-                    activeEffectIntensity = (progress / 100f).coerceIn(0f, 1f)
-                    viewBinding.effectsStudioDrawer.tvEffectIntensityVal.text = "$progress%"
-                    openGLProcessor?.setEffectIntensity(currentShootingEffect, progress)
-                }
-            }
-            override fun onStartTrackingTouch(sb: SeekBar?) {}
-            override fun onStopTrackingTouch(sb: SeekBar?) {}
-        })
     }
 
     private fun savePersistedLensTransforms() {
@@ -13446,24 +14373,26 @@ class MainActivity : AppCompatActivity() {
             label = "Filter",
             glyph = "◐",
             badge = when (currentFilterName) {
-                "normal" -> "Norm"
-                "cinematic" -> "Cine"
-                "vintage" -> "Vint"
-                "bw" -> "B&W"
-                "hdr" -> "HDR"
-                "cyberpunk" -> "Cyber"
-                "comic_book" -> "Comic"
+                "normal" -> if (hasNonNeutralFilterLab()) "Tuned" else "Nat"
+                "lut_teal_orange", "cinematic" -> "Cine"
+                "portra_400" -> "Port"
+                "fuji_400h" -> "Past"
+                "lut_matte_cinema", "vintage" -> "Vint"
+                "nordic_slate" -> "Mood"
+                "lut_midnight_neon", "cyberpunk" -> "Neon"
+                "silver_gelatin", "bw" -> "Mono"
                 else -> "On"
             },
-            isModified = currentFilterName != "normal",
+            isModified = currentFilterName != "normal" || hasNonNeutralFilterLab(),
             options = listOf(
-                "normal" to "Normal",
-                "cinematic" to "Cinema",
-                "vintage" to "Vintage",
-                "bw" to "B&W",
-                "hdr" to "HDR",
-                "cyberpunk" to "Cyber",
-                "comic_book" to "Comic"
+                "normal" to "Natural",
+                "lut_teal_orange" to "Cinema",
+                "portra_400" to "Portrait",
+                "fuji_400h" to "Pastel",
+                "lut_matte_cinema" to "Vintage",
+                "nordic_slate" to "Moody",
+                "lut_midnight_neon" to "Neon",
+                "silver_gelatin" to "Mono"
             ),
             activeOptionId = currentFilterName,
             onOptionSelect = { id ->
@@ -13842,8 +14771,8 @@ class MainActivity : AppCompatActivity() {
         // 3. Bottom Parameter Bar (Slider for numbers / Horizontal Option Chips for choices)
         val activeSpec = specs.find { it.id == activeFloatingSettingId && !it.isAction }
         val paramBarOpen = isFloatingMenuOpen && activeSpec != null
-        // Auto-hide the floating zoom pill whenever a bottom parameter tray is open so they never collide
-        viewBinding.zoomControls.visibility = if (isAr || paramBarOpen) View.GONE else View.VISIBLE
+        // Auto-hide the floating zoom pill whenever a bottom parameter tray or Filter Dial Dock is open so they never collide
+        viewBinding.zoomControls.visibility = if (isAr || paramBarOpen || isFilterDialDockOpen()) View.GONE else View.VISIBLE
 
         val paramLp = fm.layoutFloatingParamBar.layoutParams as? android.widget.FrameLayout.LayoutParams
         if (paramLp != null) {
