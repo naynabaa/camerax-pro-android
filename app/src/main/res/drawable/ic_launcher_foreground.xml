@@ -75,7 +75,7 @@
         android:fillColor="#4DFACC15"
         android:pathData="M62.5,58.2 A9.5,9.5 0,0 1,52.5 64.2 A8.0,8.0 0,0 0,60.5 56.2 Z" />
 
-    <!-- Original 4-Point Luminous Diamond Prism Star (Lumevra Centerpiece) -->
+    <!-- Original 4-Point Luminous Diamond Prism Star (BinduX Focal Point Centerpiece) -->
     <path
         android:fillColor="#38FEF08A"
         android:pathData="M54,54m-8.5,0a8.5,8.5 0,1 1,17 0a8.5,8.5 0,1 1,-17 0" />

@@ -2,12 +2,17 @@
 <resources>
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
-    <color name="silver_white">#FFF8FAFC</color>
-    <color name="silver_bright">#FFE2E8F0</color>
-    <color name="silver_light">#FFCBD5E1</color>
-    <color name="silver_gray">#FF94A3B8</color>
-    <color name="silver_glass_bg">#331E293B</color>
-    <color name="silver_glass_active">#E6E2E8F0</color>
-    <color name="silver_stroke">#40CBD5E1</color>
-    <color name="silver_stroke_active">#FFFFFFFF</color>
+    <color name="obsidian_black">#FF07080C</color>
+    <color name="obsidian_glass">#CC0A0B0F</color>
+    <color name="champagne_gold">#FFF5C451</color>
+    <color name="champagne_glow">#4DF5C451</color>
+    <color name="crimson_rec">#FFEF4444</color>
+    <color name="silver_white">#FFF4F4F5</color>
+    <color name="silver_bright">#FFE4E4E7</color>
+    <color name="silver_light">#FFD4D4D8</color>
+    <color name="silver_gray">#FFA1A1AA</color>
+    <color name="silver_glass_bg">#800A0B0F</color>
+    <color name="silver_glass_active">#FFF5C451</color>
+    <color name="silver_stroke">#2EFFFFFF</color>
+    <color name="silver_stroke_active">#FFFDE68A</color>
 </resources>

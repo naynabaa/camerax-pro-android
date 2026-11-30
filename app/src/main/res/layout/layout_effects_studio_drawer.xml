@@ -17,15 +17,15 @@
         android:clickable="false"
         android:focusable="false" />
 
-    <!-- Top Floating Category Bar (2-Row Layout: Category Pills + Full-Width Active Readout) -->
+    <!-- Slim Top Floating Creative Header (Smoked Obsidian Glass Capsule) -->
     <LinearLayout
         android:id="@+id/layoutEffectsHeader"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="76dp"
-        android:layout_marginHorizontal="12dp"
+        android:layout_marginHorizontal="14dp"
         android:paddingHorizontal="10dp"
-        android:paddingVertical="8dp"
+        android:paddingVertical="7dp"
         android:background="@drawable/bg_pro_drawer"
         android:orientation="vertical"
         app:layout_constraintTop_toTopOf="parent"
@@ -50,27 +50,29 @@
                 <TextView
                     android:id="@+id/btnCategoryFilters"
                     android:layout_width="0dp"
-                    android:layout_height="28dp"
+                    android:layout_height="27dp"
                     android:layout_weight="1"
                     android:gravity="center"
                     android:text="FILTERS"
-                    android:textColor="#0F172A"
+                    android:textColor="#090A0E"
                     android:textSize="9.5sp"
                     android:textStyle="bold"
+                    android:letterSpacing="0.06"
                     android:fontFamily="monospace"
                     android:background="@drawable/bg_cinema_button_active" />
 
                 <TextView
                     android:id="@+id/btnCategoryEffects"
                     android:layout_width="0dp"
-                    android:layout_height="28dp"
+                    android:layout_height="27dp"
                     android:layout_weight="1"
                     android:layout_marginStart="2dp"
                     android:gravity="center"
                     android:text="EFFECTS"
-                    android:textColor="#94A3B8"
+                    android:textColor="#A1A1AA"
                     android:textSize="9.5sp"
                     android:textStyle="bold"
+                    android:letterSpacing="0.06"
                     android:fontFamily="monospace"
                     android:background="@drawable/bg_cinema_button_inactive" />
             </LinearLayout>
@@ -82,14 +84,14 @@
                 android:layout_marginStart="8dp"
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:src="@drawable/ic_close"
-                app:tint="#94A3B8"
+                app:tint="#A1A1AA"
                 android:contentDescription="Close Creative Studio" />
         </LinearLayout>
 
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
+            android:layout_marginTop="5dp"
             android:paddingHorizontal="2dp"
             android:orientation="horizontal"
             android:gravity="center_vertical">
@@ -98,9 +100,10 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="ACTIVE"
-                android:textColor="#64748B"
-                android:textSize="9sp"
+                android:textColor="#71717A"
+                android:textSize="8.5sp"
                 android:textStyle="bold"
+                android:letterSpacing="0.08"
                 android:fontFamily="monospace" />
 
             <TextView
@@ -110,8 +113,8 @@
                 android:layout_weight="1"
                 android:layout_marginStart="8dp"
                 android:text="FILTER: NATURAL"
-                android:textColor="#FFC107"
-                android:textSize="10.5sp"
+                android:textColor="#F5C451"
+                android:textSize="10sp"
                 android:textStyle="bold"
                 android:fontFamily="monospace"
                 android:gravity="center_vertical|end"
@@ -121,18 +124,18 @@
         </LinearLayout>
     </LinearLayout>
 
-    <!-- 4-Tab Precision Filter Dial Dock + Lock-Box Matcher (Replaces bottom mode bar while Filters is open; Shutter stays ready below!) -->
+    <!-- Slim Floating Filter Dial Tray (Leaves ~70% of live viewfinder unobstructed above!) -->
     <LinearLayout
         android:id="@+id/layoutFilterDialDock"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginHorizontal="10dp"
-        android:layout_marginBottom="106dp"
+        android:layout_marginBottom="108dp"
         android:background="@drawable/bg_pro_drawer"
         android:orientation="vertical"
         android:paddingHorizontal="10dp"
-        android:paddingTop="8dp"
-        android:paddingBottom="8dp"
+        android:paddingTop="7dp"
+        android:paddingBottom="7dp"
         android:visibility="visible"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintStart_toStartOf="parent"
@@ -148,12 +151,12 @@
             <TextView
                 android:id="@+id/tvLockBoxStatus"
                 android:layout_width="0dp"
-                android:layout_height="28dp"
+                android:layout_height="26dp"
                 android:layout_weight="1"
                 android:gravity="center_vertical"
                 android:paddingEnd="6dp"
                 android:text="NATURAL · SPIN DIAL"
-                android:textColor="#FACC15"
+                android:textColor="#F5C451"
                 android:textSize="9.5sp"
                 android:textStyle="bold"
                 android:fontFamily="monospace"
@@ -163,13 +166,13 @@
             <TextView
                 android:id="@+id/btnFilterHint"
                 android:layout_width="wrap_content"
-                android:minWidth="46dp"
-                android:layout_height="28dp"
+                android:minWidth="44dp"
+                android:layout_height="26dp"
                 android:paddingHorizontal="7dp"
                 android:gravity="center"
                 android:text="HINT"
-                android:textColor="#FBBF24"
-                android:textSize="9sp"
+                android:textColor="#F5C451"
+                android:textSize="8.5sp"
                 android:textStyle="bold"
                 android:fontFamily="monospace"
                 android:background="@drawable/bg_cinema_button_inactive" />
@@ -177,67 +180,67 @@
             <TextView
                 android:id="@+id/btnFilterCompare"
                 android:layout_width="wrap_content"
-                android:minWidth="40dp"
-                android:layout_height="28dp"
+                android:minWidth="38dp"
+                android:layout_height="26dp"
                 android:layout_marginStart="4dp"
                 android:paddingHorizontal="6dp"
                 android:gravity="center"
                 android:text="RAW"
-                android:textColor="#E2E8F0"
-                android:textSize="9sp"
+                android:textColor="#E4E4E7"
+                android:textSize="8.5sp"
                 android:textStyle="bold"
                 android:fontFamily="monospace"
                 android:background="@drawable/bg_cinema_button_inactive" />
 
             <TextView
                 android:id="@+id/btnFilterSave"
-                android:layout_width="32dp"
-                android:layout_height="28dp"
+                android:layout_width="30dp"
+                android:layout_height="26dp"
                 android:layout_marginStart="4dp"
                 android:gravity="center"
                 android:text="★"
-                android:textColor="#38BDF8"
-                android:textSize="12sp"
+                android:textColor="#F5C451"
+                android:textSize="11.5sp"
                 android:textStyle="bold"
                 android:background="@drawable/bg_cinema_button_inactive" />
 
             <TextView
                 android:id="@+id/btnFilterReset"
-                android:layout_width="32dp"
-                android:layout_height="28dp"
+                android:layout_width="30dp"
+                android:layout_height="26dp"
                 android:layout_marginStart="4dp"
                 android:gravity="center"
                 android:text="↺"
-                android:textColor="#94A3B8"
-                android:textSize="12sp"
+                android:textColor="#A1A1AA"
+                android:textSize="11.5sp"
                 android:textStyle="bold"
                 android:background="@drawable/bg_cinema_button_inactive" />
 
             <TextView
                 android:id="@+id/btnFilterDone"
-                android:layout_width="32dp"
-                android:layout_height="28dp"
+                android:layout_width="30dp"
+                android:layout_height="26dp"
                 android:layout_marginStart="4dp"
                 android:gravity="center"
                 android:text="✓"
-                android:textColor="#34D399"
-                android:textSize="12sp"
+                android:textColor="#090A0E"
+                android:textSize="11.5sp"
                 android:textStyle="bold"
-                android:background="@drawable/bg_cinema_button_inactive" />
+                android:background="@drawable/bg_cinema_button_active" />
         </LinearLayout>
 
         <!-- Row 2: Precision Horizontal Ruler / Lock-Box Dial Wheel (Double-tap resets active control) -->
-        <com.lumevra.camera.filter.FilterDialWheelView
+        <com.bindux.camera.filter.FilterDialWheelView
             android:id="@+id/filterDialWheel"
             android:layout_width="match_parent"
-            android:layout_height="58dp"
-            android:layout_marginTop="4dp" />
+            android:layout_height="50dp"
+            android:layout_marginTop="3dp" />
 
         <!-- Row 3: Fixed-Height Selector Area (8 Base Films + Saved ★ OR 4 Zero-Scroll Controls) -->
         <FrameLayout
             android:layout_width="match_parent"
-            android:layout_height="40dp"
-            android:layout_marginTop="5dp">
+            android:layout_height="38dp"
+            android:layout_marginTop="4dp">
 
             <!-- BASE Tab: 8 Foundational Base Filters + User-Saved Custom Recipes -->
             <HorizontalScrollView
@@ -505,18 +508,18 @@
         </LinearLayout>
     </LinearLayout>
 
-    <!-- 6-Category Creative Effects Precision Dial Dock (Replaces bottom mode bar while Effects is open; Shutter stays ready below!) -->
+    <!-- Slim Floating 6-Category Effects & Toon/Art Studio Tray (Leaves ~70% of live viewfinder unobstructed!) -->
     <LinearLayout
         android:id="@+id/layoutEffectsDialDock"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginHorizontal="10dp"
-        android:layout_marginBottom="106dp"
+        android:layout_marginBottom="108dp"
         android:background="@drawable/bg_pro_drawer"
         android:orientation="vertical"
         android:paddingHorizontal="10dp"
-        android:paddingTop="8dp"
-        android:paddingBottom="8dp"
+        android:paddingTop="7dp"
+        android:paddingBottom="7dp"
         android:visibility="gone"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintStart_toStartOf="parent"
@@ -528,7 +531,7 @@
             android:layout_height="wrap_content"
             android:orientation="horizontal"
             android:gravity="center_vertical"
-            android:layout_marginBottom="4dp">
+            android:layout_marginBottom="3dp">
 
             <TextView
                 android:id="@+id/tvEffectStackStatus"
@@ -536,7 +539,7 @@
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
                 android:text="0/3 SLOTS · TAP AN EFFECT"
-                android:textColor="#38BDF8"
+                android:textColor="#F5C451"
                 android:textSize="9.5sp"
                 android:textStyle="bold"
                 android:fontFamily="monospace"
@@ -551,7 +554,7 @@
                 android:paddingHorizontal="7dp"
                 android:gravity="center"
                 android:text="COMBO"
-                android:textColor="#FACC15"
+                android:textColor="#F5C451"
                 android:textSize="8.5sp"
                 android:textStyle="bold"
                 android:fontFamily="monospace"
@@ -565,7 +568,7 @@
                 android:paddingHorizontal="7dp"
                 android:gravity="center"
                 android:text="RAW"
-                android:textColor="#E2E8F0"
+                android:textColor="#E4E4E7"
                 android:textSize="8.5sp"
                 android:textStyle="bold"
                 android:fontFamily="monospace"
@@ -579,7 +582,7 @@
                 android:paddingHorizontal="7dp"
                 android:gravity="center"
                 android:text="OFF"
-                android:textColor="#FCA5A5"
+                android:textColor="#F87171"
                 android:textSize="8.5sp"
                 android:textStyle="bold"
                 android:fontFamily="monospace"
@@ -592,7 +595,7 @@
                 android:layout_marginStart="4dp"
                 android:gravity="center"
                 android:text="↺"
-                android:textColor="#94A3B8"
+                android:textColor="#A1A1AA"
                 android:textSize="11sp"
                 android:textStyle="bold"
                 android:background="@drawable/bg_cinema_button_inactive" />
@@ -604,18 +607,18 @@
                 android:layout_marginStart="4dp"
                 android:gravity="center"
                 android:text="✓"
-                android:textColor="#0F172A"
+                android:textColor="#090A0E"
                 android:textSize="11sp"
                 android:textStyle="bold"
                 android:background="@drawable/bg_cinema_button_active" />
         </LinearLayout>
 
         <!-- Row 2: Precision Tactile Ruler Wheel (4 tailored controls per active effect; double-tap resets!) -->
-        <com.lumevra.camera.filter.FilterDialWheelView
+        <com.bindux.camera.filter.FilterDialWheelView
             android:id="@+id/effectDialWheel"
             android:layout_width="match_parent"
-            android:layout_height="54dp"
-            android:layout_marginBottom="6dp" />
+            android:layout_height="48dp"
+            android:layout_marginBottom="5dp" />
 
         <!-- Row 3: Dynamic Mode-Filtered Effect Chips Strip for Active Category -->
         <HorizontalScrollView

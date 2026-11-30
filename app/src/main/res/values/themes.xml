@@ -1,14 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.Lumevra" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+    <style name="Theme.BinduX" parent="Theme.MaterialComponents.DayNight.NoActionBar">
         <item name="android:statusBarColor">#000000</item>
         <item name="android:navigationBarColor">#000000</item>
         <item name="android:windowBackground">#000000</item>
-        <item name="colorPrimary">#CBD5E1</item>
-        <item name="colorPrimaryVariant">#94A3B8</item>
-        <item name="colorSecondary">#E2E8F0</item>
-        <item name="colorSecondaryVariant">#64748B</item>
-        <item name="colorOnPrimary">#0F172A</item>
-        <item name="colorOnSecondary">#0F172A</item>
+        <item name="colorPrimary">#F5C451</item>
+        <item name="colorPrimaryVariant">#D9A634</item>
+        <item name="colorSecondary">#E4E4E7</item>
+        <item name="colorSecondaryVariant">#71717A</item>
+        <item name="colorOnPrimary">#090A0E</item>
+        <item name="colorOnSecondary">#090A0E</item>
     </style>
 </resources>

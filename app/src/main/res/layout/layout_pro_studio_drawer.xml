@@ -35,7 +35,7 @@
             android:layout_width="22dp"
             android:layout_height="22dp"
             android:src="@drawable/ic_tune"
-            app:tint="#FACC15"
+            app:tint="#F5C451"
             android:layout_marginEnd="8dp" />
 
         <LinearLayout
@@ -54,8 +54,8 @@
                     android:id="@+id/tvDrawerTitle"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="CAMERA PRO TOOLS"
-                    android:textColor="#F8FAFC"
+                    android:text="PRO STUDIO TOOLS"
+                    android:textColor="#FAFAFA"
                     android:textSize="12sp"
                     android:textStyle="bold"
                     android:fontFamily="monospace"
@@ -73,7 +73,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="INSTRUMENTS IN STANDBY"
-                android:textColor="#94A3B8"
+                android:textColor="#A1A1AA"
                 android:textSize="9.5sp"
                 android:fontFamily="monospace" />
         </LinearLayout>
@@ -86,7 +86,7 @@
             android:gravity="center"
             android:paddingHorizontal="10dp"
             android:text="CLEAN"
-            android:textColor="#FACC15"
+            android:textColor="#F5C451"
             android:textSize="10.5sp"
             android:fontFamily="monospace"
             android:textStyle="bold"
@@ -100,11 +100,11 @@
             android:layout_height="32dp"
             android:background="?attr/selectableItemBackgroundBorderless"
             android:src="@drawable/ic_close"
-            app:tint="#94A3B8"
+            app:tint="#A1A1AA"
             android:contentDescription="Close Tools" />
     </LinearLayout>
 
-    <!-- 4 Main Category Tabs: Single Un-bordered Row with Neon Yellow 2dp Active Underline -->
+    <!-- 4 Main Category Tabs: Single Un-bordered Row with Champagne Gold 2dp Active Underline -->
     <LinearLayout
         android:id="@+id/categoryTabs"
         android:layout_width="match_parent"
@@ -128,7 +128,7 @@
                 android:layout_height="wrap_content"
                 android:paddingVertical="8dp"
                 android:text="GRIDS"
-                android:textColor="#FFC107"
+                android:textColor="#F5C451"
                 android:textStyle="bold"
                 android:textSize="11sp"
                 android:fontFamily="monospace"
@@ -138,7 +138,7 @@
                 android:id="@+id/indicatorGrids"
                 android:layout_width="match_parent"
                 android:layout_height="2dp"
-                android:background="#FFC107" />
+                android:background="#F5C451" />
         </LinearLayout>
 
         <!-- TAB: EXPOSURE -->

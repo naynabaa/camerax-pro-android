@@ -8,11 +8,11 @@ plugins {
 }
 
 android {
-    namespace = "com.lumevra.camera"
+    namespace = "com.bindux.camera"
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.lumevra.camera"
+        applicationId = "com.bindux.camera"
         minSdk = 24
         targetSdk = 34
         versionCode = 1

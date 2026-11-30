@@ -1,4 +1,4 @@
-# Lumevra — Pro Offline Camera & Creative Studio for Android
+# BinduX — Pro Offline Camera & Creative Studio for Android
 
 A native Android camera application featuring an offline multi-pass OpenGL ES GPU photo engine (Filters, Optical Effects, Fine Art, Studio Toon), Pro Manual controls, and MediaPipe AR Lenses.
 

@@ -20,7 +20,7 @@
         app:layout_constraintEnd_toEndOf="parent" />
 
     <!-- Real-Time MediaPipe AR Face Mesh & Lens Overlay View -->
-    <com.lumevra.camera.ar.ARFaceOverlayView
+    <com.bindux.camera.ar.ARFaceOverlayView
         android:id="@+id/arFaceOverlayView"
         android:layout_width="0dp"
         android:layout_height="0dp"
@@ -30,7 +30,7 @@
         app:layout_constraintEnd_toEndOf="@id/viewFinder" />
 
     <!-- High-Performance 60 FPS Pro Overlay View (Live Filters, Shaders, Effects, Grids) -->
-    <com.lumevra.camera.overlay.ProOverlayView
+    <com.bindux.camera.overlay.ProOverlayView
         android:id="@+id/proOverlayView"
         android:layout_width="0dp"
         android:layout_height="0dp"
@@ -98,37 +98,51 @@
         app:layout_constraintTop_toTopOf="parent"
         app:layout_constraintStart_toStartOf="parent" />
 
-    <!-- Top Minimalist Cinema Pro Bar (Pure Icon Buttons with Symmetrical Spacing) -->
+    <!-- Seamless Top Optical Scrim (Legibility over bright skies without harsh black bars) -->
+    <View
+        android:id="@+id/topBarScrim"
+        android:layout_width="match_parent"
+        android:layout_height="128dp"
+        android:background="@drawable/bg_top_bar_scrim"
+        android:clickable="false"
+        android:focusable="false"
+        app:layout_constraintTop_toTopOf="parent" />
+
+    <!-- Top Minimalist Obsidian Studio Bar (Smoked Glass Circles + Champagne Active States) -->
     <LinearLayout
         android:id="@+id/proModeBar"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="horizontal"
         android:gravity="center_vertical"
-        android:paddingHorizontal="14dp"
+        android:paddingHorizontal="16dp"
         android:paddingVertical="10dp"
         android:layout_marginTop="28dp"
         app:layout_constraintTop_toTopOf="parent">
 
-        <!-- Flash Button (Circle Icon) -->
+        <!-- Flash Button (Smoked Obsidian Glass Circle) -->
         <ImageButton
             android:id="@+id/btnFlash"
-            android:layout_width="36dp"
-            android:layout_height="36dp"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:padding="9dp"
+            android:scaleType="fitCenter"
             android:background="@drawable/bg_circle_icon_button"
             android:src="@drawable/ic_flash_off"
-            app:tint="#CCCCCC"
+            app:tint="#F4F4F5"
             android:contentDescription="Flash Mode" />
 
-        <!-- Creative Filters & AR Lenses (Circle Icon with Sparkles) -->
+        <!-- Creative Filters, Toon & Art Studio (Smoked Obsidian Glass Circle) -->
         <ImageButton
             android:id="@+id/btnFilter"
-            android:layout_width="36dp"
-            android:layout_height="36dp"
-            android:layout_marginStart="8dp"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:layout_marginStart="10dp"
+            android:padding="9dp"
+            android:scaleType="fitCenter"
             android:background="@drawable/bg_circle_icon_button"
             android:src="@drawable/ic_sparkles"
-            app:tint="#CCCCCC"
+            app:tint="#F4F4F5"
             android:contentDescription="Creative Filters" />
 
         <!-- Dedicated Framing Guide & Grid Button (Moved into Right Floating Mode Menu) -->
@@ -222,15 +236,17 @@
             android:background="@drawable/bg_circle_icon_button"
             android:contentDescription="Camera Aspect Ratio" />
 
-        <!-- Clean Screen Mode 1-Tap Toggle (Icon Only: Eye / Eye-Off) -->
+        <!-- Clean Screen Mode 1-Tap Toggle (Smoked Obsidian Glass Circle) -->
         <ImageButton
             android:id="@+id/btnCleanScreen"
-            android:layout_width="36dp"
-            android:layout_height="36dp"
-            android:layout_marginStart="8dp"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:layout_marginStart="10dp"
+            android:padding="9dp"
+            android:scaleType="fitCenter"
             android:background="@drawable/bg_circle_icon_button"
             android:src="@drawable/ic_eye"
-            app:tint="#CCCCCC"
+            app:tint="#F4F4F5"
             android:contentDescription="Clean Viewfinder (Hide All Overlays)" />
 
         <!-- Unified Pro Tool Shelf Button (Moved into Right Floating Mode Menu) -->
@@ -247,7 +263,7 @@
                 android:layout_height="match_parent"
                 android:background="@drawable/bg_circle_icon_button"
                 android:src="@drawable/ic_tune"
-                app:tint="#CCCCCC"
+                app:tint="#F4F4F5"
                 android:contentDescription="Camera Pro Tools" />
 
             <View
@@ -269,53 +285,54 @@
             android:layout_marginStart="8dp"
             android:background="@drawable/bg_circle_icon_button"
             android:src="@drawable/ic_volume_up"
-            app:tint="#CCCCCC"
+            app:tint="#F4F4F5"
             android:visibility="gone"
             android:contentDescription="Microphone Mute" />
     </LinearLayout>
 
-    <!-- Prominent Centered Cinema Video Recording HUD (Pulsing Red Dot + Monospace Chronometer) -->
-    <!-- Positioned cleanly BELOW the proModeBar to prevent any collision or overlap! -->
+    <!-- Minimalist Obsidian Studio Telemetry Pill (Champagne Gold Mode Tag + Crimson REC Dot Only When Recording) -->
     <LinearLayout
         android:id="@+id/recordingTimer"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:orientation="horizontal"
         android:gravity="center_vertical"
-        android:paddingHorizontal="14dp"
-        android:paddingVertical="6dp"
+        android:paddingHorizontal="12dp"
+        android:paddingVertical="5dp"
         android:background="@drawable/bg_pill_badge"
         android:visibility="visible"
         android:elevation="20dp"
-        android:layout_marginTop="8dp"
+        android:layout_marginTop="4dp"
         app:layout_constraintTop_toBottomOf="@id/proModeBar"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintEnd_toEndOf="parent">
 
         <View
             android:id="@+id/recordingDot"
-            android:layout_width="8dp"
-            android:layout_height="8dp"
-            android:background="@drawable/bg_green_dot"
-            android:layout_marginEnd="8dp" />
+            android:layout_width="7dp"
+            android:layout_height="7dp"
+            android:background="@drawable/bg_red_dot"
+            android:visibility="gone"
+            android:layout_marginEnd="7dp" />
 
         <TextView
             android:id="@+id/tvRecordingStatus"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="READY"
-            android:textColor="#10B981"
-            android:textSize="11sp"
+            android:text="PHOTO"
+            android:textColor="#F5C451"
+            android:textSize="10.5sp"
             android:textStyle="bold"
+            android:letterSpacing="0.06"
             android:fontFamily="monospace"
-            android:layout_marginEnd="8dp" />
+            android:layout_marginEnd="7dp" />
 
         <Chronometer
             android:id="@+id/chronometer"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:textColor="#FFFFFF"
-            android:textSize="13sp"
+            android:textColor="#E4E4E7"
+            android:textSize="11.5sp"
             android:textStyle="bold"
             android:fontFamily="monospace" />
 
@@ -324,12 +341,12 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:text="HD 30FPS"
-            android:textColor="#38BDF8"
-            android:textSize="10sp"
+            android:textColor="#F5C451"
+            android:textSize="9.5sp"
             android:textStyle="bold"
             android:fontFamily="monospace"
             android:paddingHorizontal="6dp"
-            android:paddingVertical="2dp"
+            android:paddingVertical="1.5dp"
             android:background="@drawable/bg_cinema_button_inactive"
             android:layout_marginStart="8dp" />
 
@@ -337,16 +354,16 @@
             android:id="@+id/tvAutoLoopHud"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:textColor="#FACC15"
-            android:textSize="10sp"
+            android:textColor="#F5C451"
+            android:textSize="9.5sp"
             android:textStyle="bold"
             android:fontFamily="monospace"
-            android:layout_marginStart="8dp"
+            android:layout_marginStart="7dp"
             android:visibility="gone"
             android:text="AUTO: 5s/3s" />
     </LinearLayout>
 
-    <!-- Centered Live Floating Toast HUD Capsule (Swipe / Filter / Lens Feedback) -->
+    <!-- Centered Live Floating Toast HUD Capsule (Smoked Obsidian Glass + Champagne Gold Feedback) -->
     <LinearLayout
         android:id="@+id/layoutHudNotice"
         android:layout_width="wrap_content"
@@ -354,22 +371,22 @@
         android:orientation="horizontal"
         android:gravity="center"
         android:paddingHorizontal="16dp"
-        android:paddingVertical="8dp"
+        android:paddingVertical="7dp"
         android:background="@drawable/bg_pill_badge"
         android:elevation="30dp"
         android:visibility="gone"
         app:layout_constraintTop_toBottomOf="@id/recordingTimer"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
-        android:layout_marginTop="16dp">
+        android:layout_marginTop="14dp">
 
         <TextView
             android:id="@+id/tvHudNotice"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="Filter: Normal"
-            android:textColor="#34D399"
-            android:textSize="12sp"
+            android:text="Filter: Natural"
+            android:textColor="#F5C451"
+            android:textSize="11.5sp"
             android:fontFamily="monospace"
             android:textStyle="bold" />
     </LinearLayout>
@@ -428,85 +445,95 @@
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintEnd_toEndOf="parent" />
 
-    <!-- Floating Zoom Quick Selector (0.6x, 1x, 2x, 5x) -->
+    <!-- Seamless Bottom Optical Gradient Scrim (Frameless pOLED edge-to-edge deck) -->
+    <View
+        android:id="@+id/bottomDeckScrim"
+        android:layout_width="match_parent"
+        android:layout_height="220dp"
+        android:background="@drawable/bg_bottom_deck_scrim"
+        android:clickable="false"
+        android:focusable="false"
+        app:layout_constraintBottom_toBottomOf="parent" />
+
+    <!-- Floating Zoom Quick Selector (Smoked Obsidian Glass Capsule + Champagne Gold Active Circle) -->
     <LinearLayout
         android:id="@+id/zoomControls"
         android:layout_width="wrap_content"
         android:layout_height="36dp"
         android:orientation="horizontal"
         android:gravity="center"
-        android:paddingHorizontal="6dp"
+        android:paddingHorizontal="5dp"
         android:paddingVertical="3dp"
         android:background="@drawable/bg_pill_badge"
-        android:layout_marginBottom="12dp"
+        android:layout_marginBottom="10dp"
         app:layout_constraintBottom_toTopOf="@id/modeScrollView"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintEnd_toEndOf="parent">
 
         <TextView
             android:id="@+id/btnZoom06"
-            android:layout_width="38dp"
-            android:layout_height="32dp"
+            android:layout_width="36dp"
+            android:layout_height="30dp"
             android:gravity="center"
             android:text=".6"
-            android:textColor="#94A3B8"
-            android:textSize="11sp"
+            android:textColor="#A1A1AA"
+            android:textSize="10.5sp"
             android:fontFamily="monospace"
             android:textStyle="bold" />
 
         <TextView
             android:id="@+id/btnZoom1"
-            android:layout_width="38dp"
-            android:layout_height="32dp"
+            android:layout_width="36dp"
+            android:layout_height="30dp"
             android:gravity="center"
             android:text="1x"
-            android:textColor="#0F172A"
-            android:textSize="12sp"
+            android:textColor="#090A0E"
+            android:textSize="11.5sp"
             android:fontFamily="monospace"
             android:textStyle="bold"
             android:background="@drawable/bg_zoom_pill_active" />
 
         <TextView
             android:id="@+id/btnZoom2"
-            android:layout_width="38dp"
-            android:layout_height="32dp"
+            android:layout_width="36dp"
+            android:layout_height="30dp"
             android:gravity="center"
             android:text="2x"
-            android:textColor="#94A3B8"
-            android:textSize="11sp"
+            android:textColor="#A1A1AA"
+            android:textSize="10.5sp"
             android:fontFamily="monospace"
             android:textStyle="bold" />
 
         <TextView
             android:id="@+id/btnZoom5"
-            android:layout_width="38dp"
-            android:layout_height="32dp"
+            android:layout_width="36dp"
+            android:layout_height="30dp"
             android:gravity="center"
             android:text="5x"
-            android:textColor="#94A3B8"
-            android:textSize="11sp"
+            android:textColor="#A1A1AA"
+            android:textSize="10.5sp"
             android:fontFamily="monospace"
             android:textStyle="bold" />
     </LinearLayout>
 
-    <!-- 5-Slot Infinite Rotating Mode Carousel (High-Contrast Dark Scrim + Text Shadows) -->
+    <!-- 5-Slot Infinite Rotating Mode Carousel (Frameless Over Seamless Bottom Scrim) -->
     <FrameLayout
         android:id="@+id/modeScrollView"
         android:layout_width="match_parent"
-        android:layout_height="48dp"
+        android:layout_height="46dp"
         android:paddingTop="4dp"
         android:paddingBottom="4dp"
-        android:background="#8C000000"
+        android:background="@android:color/transparent"
         android:elevation="35dp"
         app:layout_constraintBottom_toTopOf="@id/bottomControls"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintEnd_toEndOf="parent">
 
-        <!-- Stationary Center Mode Highlighter (Silver Glassy Pill) -->
+        <!-- Stationary Center Mode Highlighter (Smoked Champagne Gold Capsule) -->
         <View
             android:id="@+id/modeCenterHighlighter"
-            android:layout_width="104dp"
-            android:layout_height="32dp"
+            android:layout_width="102dp"
+            android:layout_height="30dp"
             android:layout_gravity="center"
             android:background="@drawable/bg_mode_highlighter_center" />
 
@@ -527,19 +554,19 @@
                 android:layout_weight="0.88"
                 android:gravity="center"
                 android:text="SLOW-MO"
-                android:textColor="#CBD5E1"
+                android:textColor="#A1A1AA"
                 android:textSize="9.5sp"
                 android:textStyle="bold"
                 android:singleLine="true"
                 android:maxLines="1"
                 android:ellipsize="none"
                 android:fontFamily="sans-serif-medium"
-                android:letterSpacing="0.03"
+                android:letterSpacing="0.04"
                 android:shadowColor="#E6000000"
                 android:shadowDx="0"
                 android:shadowDy="1"
                 android:shadowRadius="4"
-                android:alpha="0.62"
+                android:alpha="0.58"
                 android:clickable="true"
                 android:focusable="false" />
 
@@ -551,32 +578,8 @@
                 android:layout_weight="0.92"
                 android:gravity="center"
                 android:text="VIDEO"
-                android:textColor="#E2E8F0"
-                android:textSize="11sp"
-                android:textStyle="bold"
-                android:singleLine="true"
-                android:maxLines="1"
-                android:ellipsize="none"
-                android:fontFamily="sans-serif-medium"
-                android:letterSpacing="0.04"
-                android:shadowColor="#E6000000"
-                android:shadowDx="0"
-                android:shadowDy="1"
-                android:shadowRadius="4"
-                android:alpha="0.88"
-                android:clickable="true"
-                android:focusable="false" />
-
-            <!-- Slot 0 (Active Center - Locked precisely inside silver glassy highlighter) -->
-            <TextView
-                android:id="@+id/tabSlotCenter"
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_weight="1.4"
-                android:gravity="center"
-                android:text="PHOTO"
-                android:textColor="#FFFFFF"
-                android:textSize="12sp"
+                android:textColor="#E4E4E7"
+                android:textSize="10.5sp"
                 android:textStyle="bold"
                 android:singleLine="true"
                 android:maxLines="1"
@@ -587,6 +590,30 @@
                 android:shadowDx="0"
                 android:shadowDy="1"
                 android:shadowRadius="4"
+                android:alpha="0.82"
+                android:clickable="true"
+                android:focusable="false" />
+
+            <!-- Slot 0 (Active Center - Warm Champagne Ivory inside smoked gold capsule) -->
+            <TextView
+                android:id="@+id/tabSlotCenter"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1.4"
+                android:gravity="center"
+                android:text="PHOTO"
+                android:textColor="#FFF8E7"
+                android:textSize="11.5sp"
+                android:textStyle="bold"
+                android:singleLine="true"
+                android:maxLines="1"
+                android:ellipsize="none"
+                android:fontFamily="sans-serif-medium"
+                android:letterSpacing="0.07"
+                android:shadowColor="#CC000000"
+                android:shadowDx="0"
+                android:shadowDy="1"
+                android:shadowRadius="3"
                 android:alpha="1.0"
                 android:clickable="true"
                 android:focusable="false" />
@@ -599,19 +626,19 @@
                 android:layout_weight="0.92"
                 android:gravity="center"
                 android:text="PORTRAIT"
-                android:textColor="#E2E8F0"
-                android:textSize="11sp"
+                android:textColor="#E4E4E7"
+                android:textSize="10.5sp"
                 android:textStyle="bold"
                 android:singleLine="true"
                 android:maxLines="1"
                 android:ellipsize="none"
                 android:fontFamily="sans-serif-medium"
-                android:letterSpacing="0.04"
+                android:letterSpacing="0.05"
                 android:shadowColor="#E6000000"
                 android:shadowDx="0"
                 android:shadowDy="1"
                 android:shadowRadius="4"
-                android:alpha="0.88"
+                android:alpha="0.82"
                 android:clickable="true"
                 android:focusable="false" />
 
@@ -623,19 +650,19 @@
                 android:layout_weight="0.88"
                 android:gravity="center"
                 android:text="NIGHT"
-                android:textColor="#CBD5E1"
+                android:textColor="#A1A1AA"
                 android:textSize="9.5sp"
                 android:textStyle="bold"
                 android:singleLine="true"
                 android:maxLines="1"
                 android:ellipsize="none"
                 android:fontFamily="sans-serif-medium"
-                android:letterSpacing="0.03"
+                android:letterSpacing="0.04"
                 android:shadowColor="#E6000000"
                 android:shadowDx="0"
                 android:shadowDy="1"
                 android:shadowRadius="4"
-                android:alpha="0.62"
+                android:alpha="0.58"
                 android:clickable="true"
                 android:focusable="false" />
         </LinearLayout>
@@ -656,22 +683,22 @@
         </LinearLayout>
     </FrameLayout>
 
-    <!-- Bottom Action Deck: Pause/Resume, Shutter, Lens Flip (Always elevated above drawers so Shutter/Record stays 100% tappable) -->
+    <!-- Bottom Action Deck: Frameless Obsidian Studio Deck (Shutter Always Elevated & Tappable) -->
     <androidx.constraintlayout.widget.ConstraintLayout
         android:id="@+id/bottomControls"
         android:layout_width="match_parent"
-        android:layout_height="100dp"
+        android:layout_height="104dp"
         android:paddingHorizontal="28dp"
         android:paddingBottom="16dp"
-        android:background="#A6000000"
+        android:background="@android:color/transparent"
         android:elevation="36dp"
         app:layout_constraintBottom_toBottomOf="parent">
 
         <!-- Gallery Thumbnail / Open Gallery Button (Bottom Left) -->
         <FrameLayout
             android:id="@+id/btnGallery"
-            android:layout_width="54dp"
-            android:layout_height="54dp"
+            android:layout_width="52dp"
+            android:layout_height="52dp"
             android:background="@drawable/bg_circle_button"
             android:contentDescription="Open Photo Gallery"
             app:layout_constraintStart_toStartOf="parent"
@@ -684,30 +711,30 @@
                 android:layout_height="match_parent"
                 android:scaleType="centerCrop"
                 android:src="@drawable/ic_photo_library"
-                app:tint="#CCCCCC"
+                app:tint="#E4E4E7"
                 android:padding="13dp" />
         </FrameLayout>
 
         <!-- Video Pause / Resume Button (Visible when recording, cleanly beside Gallery) -->
         <ImageButton
             android:id="@+id/btnPauseResume"
-            android:layout_width="54dp"
-            android:layout_height="54dp"
+            android:layout_width="50dp"
+            android:layout_height="50dp"
             android:background="@drawable/bg_circle_button"
             android:src="@drawable/ic_pause"
             android:visibility="gone"
-            app:tint="#FFFFFF"
+            app:tint="#F5C451"
             android:contentDescription="Pause/Resume Video"
             app:layout_constraintStart_toEndOf="@id/btnGallery"
             android:layout_marginStart="14dp"
             app:layout_constraintTop_toTopOf="parent"
             app:layout_constraintBottom_toBottomOf="parent" />
 
-        <!-- Primary Dual-Ring Shutter / Video Record Button -->
+        <!-- Primary Dual-Ring Precision Leica-Style Shutter / Video Record Button -->
         <ImageButton
             android:id="@+id/btnCapture"
-            android:layout_width="78dp"
-            android:layout_height="78dp"
+            android:layout_width="80dp"
+            android:layout_height="80dp"
             android:background="@android:color/transparent"
             android:src="@drawable/bg_shutter_button"
             android:scaleType="fitCenter"
@@ -721,11 +748,11 @@
         <!-- Front / Back Camera Flip Button -->
         <ImageButton
             android:id="@+id/btnSwitchCamera"
-            android:layout_width="54dp"
-            android:layout_height="54dp"
+            android:layout_width="52dp"
+            android:layout_height="52dp"
             android:background="@drawable/bg_circle_button"
             android:src="@drawable/ic_camera_switch"
-            app:tint="#FFFFFF"
+            app:tint="#F4F4F5"
             android:contentDescription="Flip Camera Lens"
             app:layout_constraintEnd_toEndOf="parent"
             app:layout_constraintTop_toTopOf="parent"
