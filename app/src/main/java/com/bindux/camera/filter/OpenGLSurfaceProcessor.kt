@@ -1397,11 +1397,12 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
                 System.arraycopy(exactColorOff3, 0, snapOff3, 0, 3)
             }
         }
-        var snapOverlayBmp: Bitmap? = null
-        synchronized(overlayLock) {
+        val snapOverlayBmp: Bitmap? = synchronized(overlayLock) {
             val bmp = pendingOverlayBitmap
             if (bmp != null && !bmp.isRecycled) {
-                snapOverlayBmp = try { bmp.copy(Bitmap.Config.ARGB_8888, false) } catch (_: Throwable) { null }
+                try { bmp.copy(Bitmap.Config.ARGB_8888, false) } catch (_: Throwable) { null }
+            } else {
+                null
             }
         }
         val snapOverlayFront = overlayIsFrontCamera
@@ -1870,7 +1871,7 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
             try { decoderSurfaceTexture?.release() } catch (_: Throwable) {}
             try { encoderInputSurface?.release() } catch (_: Throwable) {}
             try { syncThread?.quitSafely() } catch (_: Throwable) {}
-            try { if (snapOverlayBmp != null && !snapOverlayBmp.isRecycled) snapOverlayBmp.recycle() } catch (_: Throwable) {}
+            try { snapOverlayBmp?.let { if (!it.isRecycled) it.recycle() } } catch (_: Throwable) {}
             if (tDisplay != EGL14.EGL_NO_DISPLAY) {
                 try {
                     if (tOesTex != 0) GLES20.glDeleteTextures(1, intArrayOf(tOesTex), 0)
