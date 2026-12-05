@@ -84,6 +84,7 @@ import androidx.camera.core.CameraEffect
 import androidx.camera.core.ConcurrentCamera
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.UseCaseGroup
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.extensions.ExtensionMode
@@ -274,6 +275,12 @@ class MainActivity : AppCompatActivity() {
     private var cameraEffect: CameraEffect? = null
     @Volatile
     private var isPreviewCameraEffectActive: Boolean = false
+    @Volatile
+    private var isVideoCameraEffectActive: Boolean = false
+    @Volatile
+    private var isBakingVideoFx: Boolean = false
+    @Volatile
+    private var openGalleryAfterBake: Boolean = false
     private val motionBlurProcessor = MotionBlurProcessor()
     @Volatile
     private var latestMotionMetrics = MotionBlurProcessor.MotionMetrics.IDLE
@@ -1620,7 +1627,14 @@ class MainActivity : AppCompatActivity() {
         viewBinding.btnSwitchCamera.setOnClickListener { switchCamera() }
 
         // Bottom-Left Gallery Button Listener - opens ONLY photos & videos captured by this app
-        viewBinding.btnGallery.setOnClickListener { openAppMediaGallery() }
+        viewBinding.btnGallery.setOnClickListener {
+            if (isBakingVideoFx) {
+                openGalleryAfterBake = true
+                showHudNotice("Finishing FX bake...")
+            } else {
+                openAppMediaGallery()
+            }
+        }
         updateGalleryThumbnail()
 
         // Mode Switcher: Rotating Carousel (Stationary center highlighter, endless rotation)
@@ -2109,8 +2123,15 @@ class MainActivity : AppCompatActivity() {
             "HD SLOW-MO"
         }
 
-        // Preview Use Case (applies real high-FPS Camera2 target range in SLOW_MO mode)
+        // Preview Use Case (aligns to 16:9 in Video/Slow-Mo so viewfinder matches recorded MP4 1:1 and StreamSharing merges cleanly)
         val previewBuilder = Preview.Builder()
+        if (cameraMode == CameraMode.VIDEO || cameraMode == CameraMode.SLOW_MO) {
+            previewBuilder.setResolutionSelector(
+                ResolutionSelector.Builder()
+                    .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
+                    .build()
+            )
+        }
         if (slowMoFpsRange != null) {
             Camera2Interop.Extender(previewBuilder)
                 .setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, slowMoFpsRange)
@@ -2975,6 +2996,7 @@ class MainActivity : AppCompatActivity() {
             cameraProvider.unbindAll()
             cameraEffect = null
             isPreviewCameraEffectActive = false
+            isVideoCameraEffectActive = false
 
             val isPhotoType = cameraMode == CameraMode.PHOTO || cameraMode == CameraMode.PORTRAIT || cameraMode == CameraMode.NIGHT || cameraMode == CameraMode.PANORAMA
             val activeViewPort = viewBinding.viewFinder.viewPort
@@ -2992,16 +3014,18 @@ class MainActivity : AppCompatActivity() {
                         .addUseCase(videoCapture!!)
                         .addUseCase(imageAnalysis!!)
                         .addEffect(effect)
-                    activeViewPort?.let { groupBuilder.setViewPort(it) }
                     camera = cameraProvider.bindToLifecycle(this, lensFacing, groupBuilder.build())
                     cameraEffect = effect
                     isPreviewCameraEffectActive = true
+                    isVideoCameraEffectActive = true
                     isArImageCaptureBound = true
                     boundArCombo = true
                 } catch (effectErr: Throwable) {
                     Log.w(TAG, "AR LENS CameraEffect 4-use-case bind unsupported on HAL, retrying 3-use-case with ImageAnalysis preserved", effectErr)
+                    cameraProvider.unbindAll()
                     cameraEffect = null
                     isPreviewCameraEffectActive = false
+                    isVideoCameraEffectActive = false
                 }
                 // Tier 2: 3-use-case + CameraEffect (Preview + VideoCapture + ImageAnalysis; AR photos use high-res composite viewfinder fallback)
                 if (!boundArCombo) {
@@ -3012,16 +3036,18 @@ class MainActivity : AppCompatActivity() {
                             .addUseCase(videoCapture!!)
                             .addUseCase(imageAnalysis!!)
                             .addEffect(effect)
-                        activeViewPort?.let { groupBuilder.setViewPort(it) }
                         camera = cameraProvider.bindToLifecycle(this, lensFacing, groupBuilder.build())
                         cameraEffect = effect
                         isPreviewCameraEffectActive = true
+                        isVideoCameraEffectActive = true
                         isArImageCaptureBound = false
                         boundArCombo = true
                     } catch (threeUcErr: Throwable) {
                         Log.w(TAG, "AR LENS Preview+Video+Analysis CameraEffect unsupported on HAL, retrying Video-only CameraEffect", threeUcErr)
+                        cameraProvider.unbindAll()
                         cameraEffect = null
                         isPreviewCameraEffectActive = false
+                        isVideoCameraEffectActive = false
                     }
                 }
                 // Tier 3: 3-use-case + Video-only CameraEffect (keeps ImageAnalysis alive!)
@@ -3033,19 +3059,21 @@ class MainActivity : AppCompatActivity() {
                             .addUseCase(videoCapture!!)
                             .addUseCase(imageAnalysis!!)
                             .addEffect(effect)
-                        activeViewPort?.let { groupBuilder.setViewPort(it) }
                         camera = cameraProvider.bindToLifecycle(this, lensFacing, groupBuilder.build())
                         cameraEffect = effect
                         isPreviewCameraEffectActive = false
+                        isVideoCameraEffectActive = true
                         isArImageCaptureBound = false
                         boundArCombo = true
                     } catch (vidOnlyErr: Throwable) {
                         Log.w(TAG, "AR LENS Video-only CameraEffect unsupported on HAL, retrying plain 4-use-case", vidOnlyErr)
+                        cameraProvider.unbindAll()
                         cameraEffect = null
                         isPreviewCameraEffectActive = false
+                        isVideoCameraEffectActive = false
                     }
                 }
-                // Tier 4: Plain 4-use-case without CameraEffect
+                // Tier 4: Plain 4-use-case without CameraEffect (GPU video baker handles active FX on finalize!)
                 if (!boundArCombo) {
                     try {
                         camera = cameraProvider.bindToLifecycle(this, lensFacing, preview, imageCapture!!, videoCapture!!, imageAnalysis!!)
@@ -3053,6 +3081,7 @@ class MainActivity : AppCompatActivity() {
                         boundArCombo = true
                     } catch (fourUcErr: Exception) {
                         Log.w(TAG, "AR LENS 4-use-case bind unsupported on HAL, falling back to Preview + Video + ImageAnalysis", fourUcErr)
+                        cameraProvider.unbindAll()
                     }
                 }
                 // Tier 5: Plain 3-use-case preserving ImageAnalysis (never drops MediaPipe tracking!)
@@ -3063,6 +3092,7 @@ class MainActivity : AppCompatActivity() {
                         boundArCombo = true
                     } catch (threePlainErr: Exception) {
                         Log.w(TAG, "AR LENS Preview+Video+Analysis unsupported on HAL, falling back to Preview + Photo + ImageAnalysis", threePlainErr)
+                        cameraProvider.unbindAll()
                     }
                 }
                 if (!boundArCombo) {
@@ -3091,6 +3121,7 @@ class MainActivity : AppCompatActivity() {
                         boundPreviewWithEffect = true
                     } catch (effectErr: Throwable) {
                         Log.w(TAG, "Photo 3-use-case Preview CameraEffect unsupported on HAL, retrying 2-use-case with GPU Preview", effectErr)
+                        cameraProvider.unbindAll()
                         cameraEffect = null
                         isPreviewCameraEffectActive = false
                     }
@@ -3109,6 +3140,7 @@ class MainActivity : AppCompatActivity() {
                             boundPreviewWithEffect = true
                         } catch (tier2Err: Throwable) {
                             Log.w(TAG, "Photo 2-use-case Preview CameraEffect unsupported on HAL, using standard Preview fallback", tier2Err)
+                            cameraProvider.unbindAll()
                             cameraEffect = null
                             isPreviewCameraEffectActive = false
                         }
@@ -3121,7 +3153,7 @@ class MainActivity : AppCompatActivity() {
                 val proc = openGLProcessor ?: OpenGLSurfaceProcessor().also { openGLProcessor = it }
                 syncAllStateToOpenGLProcessor()
                 var boundWithEffect = false
-                // Tier 1: Preview + VideoCapture + ImageAnalysis + Shared GPU CameraEffect (CameraX 1.4.1 StreamSharing + ViewPort)
+                // Tier 1: 16:9 Preview + VideoCapture + ImageAnalysis + Shared GPU CameraEffect (no conflicting 20:9 ViewPort)
                 try {
                     val effect = OpenGLSurfaceProcessor.createCameraEffect(proc, proc.getExecutor())
                     val groupBuilder = UseCaseGroup.Builder()
@@ -3129,17 +3161,19 @@ class MainActivity : AppCompatActivity() {
                         .addUseCase(videoCapture!!)
                         .addUseCase(imageAnalysis!!)
                         .addEffect(effect)
-                    activeViewPort?.let { groupBuilder.setViewPort(it) }
                     camera = cameraProvider.bindToLifecycle(this, lensFacing, groupBuilder.build())
                     cameraEffect = effect
                     isPreviewCameraEffectActive = true
+                    isVideoCameraEffectActive = true
                     boundWithEffect = true
                 } catch (effectErr: Throwable) {
-                    Log.w(TAG, "CameraEffect 3-use-case VideoCapture binding unsupported on HAL, retrying without ImageAnalysis to preserve GPU video effects", effectErr)
+                    Log.w(TAG, "CameraEffect 3-use-case VideoCapture binding unsupported on HAL, retrying 2-use-case StreamSharing", effectErr)
+                    cameraProvider.unbindAll()
                     cameraEffect = null
                     isPreviewCameraEffectActive = false
+                    isVideoCameraEffectActive = false
                 }
-                // Tier 2: Preview + VideoCapture + Shared GPU CameraEffect (works across CameraX 1.4.1 StreamSharing HALs so effects bake 1:1 into MP4!)
+                // Tier 2: 16:9 Preview + VideoCapture + Shared GPU CameraEffect (cleanest StreamSharing path across MediaTek/Qualcomm HALs)
                 if (!boundWithEffect) {
                     try {
                         val effect = OpenGLSurfaceProcessor.createCameraEffect(proc, proc.getExecutor())
@@ -3147,18 +3181,20 @@ class MainActivity : AppCompatActivity() {
                             .addUseCase(preview)
                             .addUseCase(videoCapture!!)
                             .addEffect(effect)
-                        activeViewPort?.let { groupBuilder.setViewPort(it) }
                         camera = cameraProvider.bindToLifecycle(this, lensFacing, groupBuilder.build())
                         cameraEffect = effect
                         isPreviewCameraEffectActive = true
+                        isVideoCameraEffectActive = true
                         boundWithEffect = true
                     } catch (tier2Err: Throwable) {
                         Log.w(TAG, "Shared Preview+Video CameraEffect unsupported on HAL, retrying Video-only CameraEffect", tier2Err)
+                        cameraProvider.unbindAll()
                         cameraEffect = null
                         isPreviewCameraEffectActive = false
+                        isVideoCameraEffectActive = false
                     }
                 }
-                // Tier 3: Preview + VideoCapture + Video-only GPU CameraEffect (preview uses ColorMatrix/CPU while MP4 gets full GPU shaders!)
+                // Tier 3: 16:9 Preview + VideoCapture + Video-only GPU CameraEffect
                 if (!boundWithEffect) {
                     try {
                         val effect = OpenGLSurfaceProcessor.createVideoOnlyCameraEffect(proc, proc.getExecutor())
@@ -3166,15 +3202,38 @@ class MainActivity : AppCompatActivity() {
                             .addUseCase(preview)
                             .addUseCase(videoCapture!!)
                             .addEffect(effect)
-                        activeViewPort?.let { groupBuilder.setViewPort(it) }
                         camera = cameraProvider.bindToLifecycle(this, lensFacing, groupBuilder.build())
                         cameraEffect = effect
                         isPreviewCameraEffectActive = false
+                        isVideoCameraEffectActive = true
                         boundWithEffect = true
                     } catch (tier3Err: Throwable) {
-                        Log.w(TAG, "Video-only CameraEffect unsupported on HAL, falling back to standard VideoCapture", tier3Err)
+                        Log.w(TAG, "Video-only CameraEffect unsupported on HAL, retrying Preview-only GPU CameraEffect + Hardware MP4 FX Baker", tier3Err)
+                        cameraProvider.unbindAll()
                         cameraEffect = null
                         isPreviewCameraEffectActive = false
+                        isVideoCameraEffectActive = false
+                    }
+                }
+                // Tier 4: 16:9 Preview + VideoCapture + Preview-only GPU CameraEffect (crisp 60fps GPU viewfinder + automatic hardware GPU MP4 FX baking on stop!)
+                if (!boundWithEffect) {
+                    try {
+                        val effect = OpenGLSurfaceProcessor.createPreviewCameraEffect(proc, proc.getExecutor())
+                        val groupBuilder = UseCaseGroup.Builder()
+                            .addUseCase(preview)
+                            .addUseCase(videoCapture!!)
+                            .addEffect(effect)
+                        camera = cameraProvider.bindToLifecycle(this, lensFacing, groupBuilder.build())
+                        cameraEffect = effect
+                        isPreviewCameraEffectActive = true
+                        isVideoCameraEffectActive = false
+                        boundWithEffect = true
+                    } catch (tier4Err: Throwable) {
+                        Log.w(TAG, "Preview-only GPU CameraEffect unsupported on HAL, falling back to standard VideoCapture + Hardware MP4 FX Baker", tier4Err)
+                        cameraProvider.unbindAll()
+                        cameraEffect = null
+                        isPreviewCameraEffectActive = false
+                        isVideoCameraEffectActive = false
                     }
                 }
                 if (!boundWithEffect) {
@@ -7957,6 +8016,29 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
+     * Returns true when any creative effect, filter, Filter Lab adjustment, watermark, or AR overlay
+     * should be baked into the recorded MP4 video.
+     */
+    private fun hasAnyActiveVideoGpuEffect(): Boolean {
+        val hasLabEdits = currentFilterName != "normal" ||
+            labBrightness != 0 || labContrast != 0 || labSaturation != 100 ||
+            labTemperature != 0 || labTint != 0 || labHighlights != 0 || labShadows != 0 ||
+            labSharpness != 0 || labFade != 0 || labVignette != 0 || labGrain != 0
+        val hasEffects = activeStyleEffectId != "none" ||
+            activeAtmosEffectId != "none" ||
+            activeBeautyEffectId != "none" ||
+            currentShootingEffect != "none"
+        val hasExtras = viewBinding.proOverlayView.enableFilmGrain ||
+            viewBinding.proOverlayView.enableVignette ||
+            viewBinding.proOverlayView.enableCineFlare ||
+            viewBinding.proOverlayView.enableDateStamp ||
+            viewBinding.proOverlayView.showWatermark ||
+            parseDeSqueezeFactor(currentDeSqueeze) > 1.01f ||
+            (cameraMode == CameraMode.AR_LENS && activeArFamily != "off")
+        return hasEffects || hasLabEdits || hasExtras
+    }
+
+    /**
      * 4. Video Recorder: Start, Pause, Resume, and Stop
      */
     private fun captureVideo() {
@@ -7980,6 +8062,7 @@ class MainActivity : AppCompatActivity() {
 
         // Start a new recording session
         val isSlowMoRecording = (cameraMode == CameraMode.SLOW_MO || activeStyleEffectId == "slow_motion_120_240")
+        val needsPostBakeGpuFx = !isVideoCameraEffectActive && hasAnyActiveVideoGpuEffect()
         val name = (if (isSlowMoRecording) "SLOWMO_" else "") +
             SimpleDateFormat(FILENAME_FORMAT, Locale.US).format(System.currentTimeMillis())
 
@@ -7988,11 +8071,30 @@ class MainActivity : AppCompatActivity() {
         } else {
             null
         }
+        val fxRawTempFile: File? = if (!isSlowMoRecording && needsPostBakeGpuFx) {
+            File(cacheDir, "raw_fx_${System.currentTimeMillis()}.mp4")
+        } else {
+            null
+        }
 
         val pendingRecording = if (isSlowMoRecording && slowMoTempFile != null) {
-            // Record high-FPS silent video to cache first, then remux presentationTimeUs for genuine slow-motion playback
+            // Record high-FPS silent video to cache first, then bake FX (if needed) & remux presentationTimeUs for genuine slow-motion playback
             val fileOutputOptions = FileOutputOptions.Builder(slowMoTempFile).build()
             videoCapture.output.prepareRecording(this, fileOutputOptions)
+        } else if (fxRawTempFile != null) {
+            // OEM HAL rejected real-time VideoCapture CameraEffect: record raw video+audio to cache, then bake exact GPU FX via hardware OpenGL ES transcoder on stop!
+            val fileOutputOptions = FileOutputOptions.Builder(fxRawTempFile).build()
+            videoCapture.output
+                .prepareRecording(this, fileOutputOptions)
+                .apply {
+                    if (PermissionChecker.checkSelfPermission(
+                            this@MainActivity,
+                            Manifest.permission.RECORD_AUDIO
+                        ) == PermissionChecker.PERMISSION_GRANTED
+                    ) {
+                        withAudioEnabled()
+                    }
+                }
         } else {
             val contentValues = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, name)
@@ -8114,7 +8216,9 @@ class MainActivity : AppCompatActivity() {
                         arStopOnShutterUp = false
                         viewBinding.tvArRecLockBadge.visibility = View.GONE
                         viewBinding.tvArRecLockBadge.translationY = 0f
-                        openGLProcessor?.updateOverlayBitmap(null)
+                        if (fxRawTempFile == null && !(isSlowMoRecording && needsPostBakeGpuFx)) {
+                            openGLProcessor?.updateOverlayBitmap(null)
+                        }
                         openGLProcessor?.resetVideoRecordingTiming()
                         if (viewBinding.proOverlayView.showAudioVuMeter) {
                             startStandbyAudioMeter()
@@ -8157,17 +8261,67 @@ class MainActivity : AppCompatActivity() {
 
                         if (!recordEvent.hasError()) {
                             if (isSlowMoRecording && slowMoTempFile != null && slowMoTempFile.exists()) {
-                                showHudNotice("Processing Slow-Mo...")
+                                isBakingVideoFx = true
+                                openGalleryAfterBake = false
+                                showHudNotice(if (needsPostBakeGpuFx) "Baking FX & Slow-Mo..." else "Processing Slow-Mo...")
                                 cameraExecutor.execute {
-                                    val result = remuxSlowMotionToMediaStore(slowMoTempFile, name)
-                                    if (result != null) {
-                                        val (savedUri, speedLabel) = result
-                                        lastCapturedUri = savedUri
-                                        lastCapturedMimeType = "video/mp4"
-                                        updateGalleryThumbnail(savedUri, isVideo = true)
-                                        runOnUiThread {
-                                            showHudNotice("Saved Slow-Mo (${speedLabel})")
+                                    try {
+                                        var slowSource = slowMoTempFile
+                                        var bakedSlowFile: File? = null
+                                        if (needsPostBakeGpuFx) {
+                                            val candidate = File(cacheDir, "fx_slow_${System.currentTimeMillis()}.mp4")
+                                            val bakedOk = openGLProcessor?.transcodeVideoWithActiveEffects(slowMoTempFile, candidate) == true
+                                            openGLProcessor?.updateOverlayBitmap(null)
+                                            if (bakedOk && candidate.exists()) {
+                                                bakedSlowFile = candidate
+                                                slowSource = candidate
+                                                try { slowMoTempFile.delete() } catch (_: Throwable) {}
+                                            } else {
+                                                try { candidate.delete() } catch (_: Throwable) {}
+                                            }
                                         }
+                                        val result = remuxSlowMotionToMediaStore(slowSource, name)
+                                        try { bakedSlowFile?.delete() } catch (_: Throwable) {}
+                                        if (result != null) {
+                                            val (savedUri, speedLabel) = result
+                                            lastCapturedUri = savedUri
+                                            lastCapturedMimeType = "video/mp4"
+                                            updateGalleryThumbnail(savedUri, isVideo = true)
+                                            runOnUiThread {
+                                                showHudNotice("Saved Slow-Mo (${speedLabel})")
+                                                if (openGalleryAfterBake) {
+                                                    openGalleryAfterBake = false
+                                                    openAppMediaGallery()
+                                                }
+                                            }
+                                        }
+                                    } finally {
+                                        isBakingVideoFx = false
+                                    }
+                                }
+                            } else if (fxRawTempFile != null && fxRawTempFile.exists()) {
+                                isBakingVideoFx = true
+                                openGalleryAfterBake = false
+                                showHudNotice("Baking FX to Video...")
+                                cameraExecutor.execute {
+                                    try {
+                                        val savedResult = bakeVideoFxToMediaStore(fxRawTempFile, name)
+                                        openGLProcessor?.updateOverlayBitmap(null)
+                                        if (savedResult != null) {
+                                            val (savedUri, bakedFxApplied) = savedResult
+                                            lastCapturedUri = savedUri
+                                            lastCapturedMimeType = "video/mp4"
+                                            updateGalleryThumbnail(savedUri, isVideo = true)
+                                            runOnUiThread {
+                                                showHudNotice(if (bakedFxApplied) "Saved Video · FX Baked" else "Saved Video")
+                                                if (openGalleryAfterBake) {
+                                                    openGalleryAfterBake = false
+                                                    openAppMediaGallery()
+                                                }
+                                            }
+                                        }
+                                    } finally {
+                                        isBakingVideoFx = false
                                     }
                                 }
                             } else {
@@ -8179,6 +8333,8 @@ class MainActivity : AppCompatActivity() {
                             }
                         } else {
                             try { slowMoTempFile?.delete() } catch (_: Throwable) {}
+                            try { fxRawTempFile?.delete() } catch (_: Throwable) {}
+                            openGLProcessor?.updateOverlayBitmap(null)
                             recording?.close()
                             recording = null
                             Log.e(TAG, "Video capture error: ${recordEvent.error}")
@@ -8186,6 +8342,53 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             }
+    }
+
+    /**
+     * Hardware-Accelerated GPU FX Video Baker:
+     * Transcodes the cached MP4 through OpenGLSurfaceProcessor's exact active GPU shader
+     * (preserving original AAC audio & orientation metadata), then publishes atomically to MediaStore.
+     */
+    private fun bakeVideoFxToMediaStore(rawFile: File, displayName: String): Pair<Uri, Boolean>? {
+        val bakedFile = File(cacheDir, "fx_out_${System.currentTimeMillis()}.mp4")
+        var bakedOk = false
+        try {
+            val proc = openGLProcessor ?: OpenGLSurfaceProcessor().also {
+                openGLProcessor = it
+                syncAllStateToOpenGLProcessor()
+            }
+            bakedOk = proc.transcodeVideoWithActiveEffects(rawFile, bakedFile)
+            val sourceToPublish = if (bakedOk && bakedFile.exists() && bakedFile.length() > 2048L) bakedFile else rawFile
+            val cv = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+                put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/CameraX-Video")
+                    put(MediaStore.Video.Media.IS_PENDING, 1)
+                }
+            }
+            val uri = contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, cv)
+            if (uri != null) {
+                sourceToPublish.inputStream().use { input ->
+                    contentResolver.openOutputStream(uri)?.use { output ->
+                        input.copyTo(output)
+                        output.flush()
+                    }
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val doneCv = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
+                    contentResolver.update(uri, doneCv, null, null)
+                }
+                return Pair(uri, bakedOk)
+            }
+            return null
+        } catch (t: Throwable) {
+            Log.e(TAG, "GPU FX video publish failed", t)
+            return null
+        } finally {
+            try { rawFile.delete() } catch (_: Throwable) {}
+            try { bakedFile.delete() } catch (_: Throwable) {}
+        }
     }
 
     /**

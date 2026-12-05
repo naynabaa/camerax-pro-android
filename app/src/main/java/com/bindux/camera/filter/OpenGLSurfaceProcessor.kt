@@ -2,6 +2,12 @@ package com.bindux.camera.filter
 
 import android.graphics.Bitmap
 import android.graphics.SurfaceTexture
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMetadataRetriever
+import android.media.MediaMuxer
 import android.opengl.EGL14
 import android.opengl.EGLConfig
 import android.opengl.EGLContext
@@ -22,6 +28,7 @@ import androidx.camera.core.SurfaceProcessor
 import androidx.camera.core.SurfaceRequest
 import androidx.core.util.Consumer
 import com.bindux.camera.stabilization.GyroStabilizer
+import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
@@ -1322,6 +1329,560 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
                 pbufferSurface = EGL14.EGL_NO_SURFACE
             }
             glThread.quitSafely()
+        }
+    }
+
+    /**
+     * Hardware-Accelerated OpenGL ES MP4 Effect Baker (100% HAL-independent fallback):
+     * Decodes a recorded raw MP4 via MediaCodec -> OES SurfaceTexture -> exact BinduX GPU Fragment Shader
+     * (all 38 creative styles, Filter Lab 12 controls, Lights, Nature, Beauty, Night Boost, Watermark)
+     * -> Hardware H.264 MediaCodec InputSurface -> MediaMuxer (with lossless original audio & rotation hint).
+     */
+    fun transcodeVideoWithActiveEffects(inputFile: File, outputFile: File): Boolean {
+        if (!inputFile.exists() || inputFile.length() < 1024L) return false
+
+        // Snapshot all active GPU shader parameters cleanly on entry (thread-safe, isolated from live preview thread)
+        val snapFilterCode = mapFilterCode(activePreset)
+        val snapEffectId = activeEffectId
+        val snapEffectCode = mapEffectCode(snapEffectId)
+        val snapEffectInt = activeEffectIntensity
+        val snapBriVal = brightnessPct / 100f * 0.45f
+        val snapConVal = if (contrastPct >= 0) 1f + contrastPct / 100f else 1f + contrastPct / 200f
+        val snapSatVal = (1f + saturationPct / 100f).coerceIn(0f, 2.5f)
+        val snapNight = nightBoost
+        val snapDeSqueeze = deSqueezeFactor
+        val snapFilmGrain = extraFilmGrainFlag
+        val snapVignette = extraVignetteFlag
+        val snapCineFlare = extraCineFlareFlag
+        val snapCustomEnabled = customFilterEnabled
+        val snapCustomBri = customFilterBri
+        val snapCustomCon = customFilterCon
+        val snapCustomSat = customFilterSat
+        val snapCustomGray = customFilterGray
+        val snapLabFilterId = labFilterId
+        val snapLabFilterInt = labFilterIntensity
+        val snapLabBri = labBrightness
+        val snapLabCon = labContrast
+        val snapLabSat = labSaturation
+        val snapLabTemp = labTemperature
+        val snapLabTint = labTint
+        val snapLabHigh = labHighlights
+        val snapLabShad = labShadows
+        val snapLabSharp = labSharpness
+        val snapLabFade = labFade
+        val snapLabVig = labVignette
+        val snapLabGrain = labGrain
+        val snapCompareBypass = labCompareBypass
+        val snapThermalScale = thermalEffectScale
+
+        val snapStyleParams = FloatArray(4)
+        val snapAtmosParams = FloatArray(4)
+        val snapBeautyParams = FloatArray(4)
+        var snapAtmosCode = 0
+        var snapBeautyCode = 0
+        synchronized(stackedEffectsLock) {
+            System.arraycopy(styleParamsNorm, 0, snapStyleParams, 0, 4)
+            System.arraycopy(atmosParamsNorm, 0, snapAtmosParams, 0, 4)
+            System.arraycopy(beautyParamsNorm, 0, snapBeautyParams, 0, 4)
+            snapAtmosCode = atmosModeCode
+            snapBeautyCode = beautyModeCode
+        }
+        var snapUseMat = false
+        val snapMat3 = FloatArray(9)
+        val snapOff3 = FloatArray(3)
+        synchronized(colorMatrixLock) {
+            snapUseMat = useExactColorMatrix
+            if (snapUseMat) {
+                System.arraycopy(exactColorMat3, 0, snapMat3, 0, 9)
+                System.arraycopy(exactColorOff3, 0, snapOff3, 0, 3)
+            }
+        }
+        var snapOverlayBmp: Bitmap? = null
+        synchronized(overlayLock) {
+            val bmp = pendingOverlayBitmap
+            if (bmp != null && !bmp.isRecycled) {
+                snapOverlayBmp = try { bmp.copy(Bitmap.Config.ARGB_8888, false) } catch (_: Throwable) { null }
+            }
+        }
+        val snapOverlayFront = overlayIsFrontCamera
+
+        val extractor = MediaExtractor()
+        var decoder: MediaCodec? = null
+        var encoder: MediaCodec? = null
+        var muxer: MediaMuxer? = null
+        var muxerStarted = false
+        var encoderInputSurface: Surface? = null
+        var decoderSurface: Surface? = null
+        var decoderSurfaceTexture: SurfaceTexture? = null
+        var syncThread: HandlerThread? = null
+
+        var tDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
+        var tContext: EGLContext = EGL14.EGL_NO_CONTEXT
+        var tSurface: EGLSurface = EGL14.EGL_NO_SURFACE
+        var tProgram = 0
+        var tOvlProgram = 0
+        var tOesTex = 0
+        var tOvlTex = 0
+        var encodedFrameCount = 0
+
+        try {
+            extractor.setDataSource(inputFile.absolutePath)
+            var videoTrackIndex = -1
+            var audioTrackIndex = -1
+            var videoFormat: MediaFormat? = null
+            var audioFormat: MediaFormat? = null
+            for (i in 0 until extractor.trackCount) {
+                val fmt = extractor.getTrackFormat(i)
+                val mime = fmt.getString(MediaFormat.KEY_MIME) ?: ""
+                if (mime.startsWith("video/") && videoTrackIndex < 0) {
+                    videoTrackIndex = i
+                    videoFormat = fmt
+                } else if (mime.startsWith("audio/") && audioTrackIndex < 0) {
+                    audioTrackIndex = i
+                    audioFormat = fmt
+                }
+            }
+            if (videoTrackIndex < 0 || videoFormat == null) return false
+
+            var rotationDeg = 0
+            try {
+                if (videoFormat.containsKey(MediaFormat.KEY_ROTATION)) {
+                    rotationDeg = videoFormat.getInteger(MediaFormat.KEY_ROTATION)
+                }
+            } catch (_: Throwable) {}
+            if (rotationDeg == 0) {
+                val mmr = MediaMetadataRetriever()
+                try {
+                    mmr.setDataSource(inputFile.absolutePath)
+                    rotationDeg = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                } catch (_: Throwable) {
+                } finally {
+                    try { mmr.release() } catch (_: Throwable) {}
+                }
+            }
+
+            val rawW = videoFormat.getInteger(MediaFormat.KEY_WIDTH)
+            val rawH = videoFormat.getInteger(MediaFormat.KEY_HEIGHT)
+            val encW = ((rawW + 15) / 16) * 16
+            val encH = ((rawH + 15) / 16) * 16
+            val fps = try {
+                if (videoFormat.containsKey(MediaFormat.KEY_FRAME_RATE)) {
+                    videoFormat.getInteger(MediaFormat.KEY_FRAME_RATE).coerceIn(15, 60)
+                } else 30
+            } catch (_: Throwable) { 30 }
+            val bitrate = (encW.toLong() * encH.toLong() * 6L).coerceIn(4_500_000L, 16_000_000L).toInt()
+
+            val encFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, encW, encH).apply {
+                setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+                setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
+                setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            }
+            val activeEncoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+            encoder = activeEncoder
+            activeEncoder.configure(encFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            val encSurf = activeEncoder.createInputSurface()
+            encoderInputSurface = encSurf
+            activeEncoder.start()
+
+            // Dedicated EGL14 context bound directly to MediaCodec's H.264 hardware encoder InputSurface
+            tDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+            val eglVer = IntArray(2)
+            EGL14.eglInitialize(tDisplay, eglVer, 0, eglVer, 1)
+            val cfgAttribs = intArrayOf(
+                EGL14.EGL_RED_SIZE, 8,
+                EGL14.EGL_GREEN_SIZE, 8,
+                EGL14.EGL_BLUE_SIZE, 8,
+                EGL14.EGL_ALPHA_SIZE, 8,
+                EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT,
+                EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+                EGL_RECORDABLE_ANDROID, 1,
+                EGL14.EGL_NONE
+            )
+            val cfgFallback = intArrayOf(
+                EGL14.EGL_RED_SIZE, 8,
+                EGL14.EGL_GREEN_SIZE, 8,
+                EGL14.EGL_BLUE_SIZE, 8,
+                EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+                EGL14.EGL_NONE
+            )
+            val cfgs = arrayOfNulls<EGLConfig>(1)
+            val nCfgs = IntArray(1)
+            if (!EGL14.eglChooseConfig(tDisplay, cfgAttribs, 0, cfgs, 0, 1, nCfgs, 0) || nCfgs[0] <= 0) {
+                EGL14.eglChooseConfig(tDisplay, cfgFallback, 0, cfgs, 0, 1, nCfgs, 0)
+            }
+            val chosenCfg = cfgs[0] ?: return false
+            tContext = EGL14.eglCreateContext(
+                tDisplay, chosenCfg, EGL14.EGL_NO_CONTEXT,
+                intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE), 0
+            )
+            tSurface = EGL14.eglCreateWindowSurface(tDisplay, chosenCfg, encSurf, intArrayOf(EGL14.EGL_NONE), 0)
+            if (tSurface == null || tSurface == EGL14.EGL_NO_SURFACE) return false
+            if (!EGL14.eglMakeCurrent(tDisplay, tSurface, tSurface, tContext)) return false
+
+            tProgram = createProgram(VERTEX_SHADER, FRAGMENT_SHADER)
+            val locAPos = GLES20.glGetAttribLocation(tProgram, "aPosition")
+            val locATex = GLES20.glGetAttribLocation(tProgram, "aTexCoord")
+            val locSTex = GLES20.glGetUniformLocation(tProgram, "sTexture")
+            val locMvp = GLES20.glGetUniformLocation(tProgram, "uMvpMatrix")
+            val locTexMtx = GLES20.glGetUniformLocation(tProgram, "uTexMatrix")
+            val locFilterMode = GLES20.glGetUniformLocation(tProgram, "uFilterMode")
+            val locEffectMode = GLES20.glGetUniformLocation(tProgram, "uEffectMode")
+            val locEffectInt = GLES20.glGetUniformLocation(tProgram, "uEffectIntensity")
+            val locAdj = GLES20.glGetUniformLocation(tProgram, "uAdjustments")
+            val locNight = GLES20.glGetUniformLocation(tProgram, "uNightBoost")
+            val locTime = GLES20.glGetUniformLocation(tProgram, "uTime")
+            val locTexelSize = GLES20.glGetUniformLocation(tProgram, "uTexelSize")
+            val locMotion = GLES20.glGetUniformLocation(tProgram, "uMotionVector")
+            val locExtraFlags = GLES20.glGetUniformLocation(tProgram, "uExtraFlags")
+            val locCustomFilter = GLES20.glGetUniformLocation(tProgram, "uCustomFilter")
+            val locColorMat = GLES20.glGetUniformLocation(tProgram, "uColorMat")
+            val locColorOff = GLES20.glGetUniformLocation(tProgram, "uColorOff")
+            val locUseColorMat = GLES20.glGetUniformLocation(tProgram, "uUseColorMat")
+            val locDeSqueeze = GLES20.glGetUniformLocation(tProgram, "uDeSqueeze")
+            val locLabTone = GLES20.glGetUniformLocation(tProgram, "uLabTone")
+            val locLabColor = GLES20.glGetUniformLocation(tProgram, "uLabColor")
+            val locLabFinish = GLES20.glGetUniformLocation(tProgram, "uLabFinish")
+            val locBaseCurve = GLES20.glGetUniformLocation(tProgram, "uBaseCurve")
+            val locBaseShadow = GLES20.glGetUniformLocation(tProgram, "uBaseShadow")
+            val locBaseMid = GLES20.glGetUniformLocation(tProgram, "uBaseMid")
+            val locBaseHigh = GLES20.glGetUniformLocation(tProgram, "uBaseHigh")
+            val locBaseFlags = GLES20.glGetUniformLocation(tProgram, "uBaseFlags")
+            val locStyleParams = GLES20.glGetUniformLocation(tProgram, "uStyleParams")
+            val locAtmosMode = GLES20.glGetUniformLocation(tProgram, "uAtmosMode")
+            val locAtmosParams = GLES20.glGetUniformLocation(tProgram, "uAtmosParams")
+            val locBeautyMode = GLES20.glGetUniformLocation(tProgram, "uBeautyMode")
+            val locBeautyParams = GLES20.glGetUniformLocation(tProgram, "uBeautyParams")
+            val locVideoFlags = GLES20.glGetUniformLocation(tProgram, "uVideoFlags")
+
+            val texIds = IntArray(1)
+            GLES20.glGenTextures(1, texIds, 0)
+            tOesTex = texIds[0]
+            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, tOesTex)
+            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+
+            var tOvlAPos = -1
+            var tOvlATex = -1
+            var tOvlTexLoc = -1
+            var tOvlRotLoc = -1
+            val activeOvlBmp = snapOverlayBmp
+            if (activeOvlBmp != null) {
+                tOvlProgram = createProgram(OVERLAY_VERTEX_SHADER, OVERLAY_FRAGMENT_SHADER)
+                tOvlAPos = GLES20.glGetAttribLocation(tOvlProgram, "aPosition")
+                tOvlATex = GLES20.glGetAttribLocation(tOvlProgram, "aTexCoord")
+                tOvlTexLoc = GLES20.glGetUniformLocation(tOvlProgram, "uOverlayTex")
+                tOvlRotLoc = GLES20.glGetUniformLocation(tOvlProgram, "uOverlayRot")
+                val ovlArr = IntArray(1)
+                GLES20.glGenTextures(1, ovlArr, 0)
+                tOvlTex = ovlArr[0]
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tOvlTex)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+                GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, activeOvlBmp, 0)
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0)
+            }
+
+            val localQuad = ByteBuffer.allocateDirect(16 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().apply {
+                put(floatArrayOf(
+                    -1f, -1f, 0f, 0f,
+                     1f, -1f, 1f, 0f,
+                    -1f,  1f, 0f, 1f,
+                     1f,  1f, 1f, 1f
+                ))
+                position(0)
+            }
+
+            val frameSyncLock = Object()
+            var frameAvailable = false
+            val activeSyncThread = HandlerThread("BinduXVideoFxSync").apply { start() }
+            syncThread = activeSyncThread
+            val syncHandler = Handler(activeSyncThread.looper)
+            val activeSt = SurfaceTexture(tOesTex).apply {
+                setOnFrameAvailableListener({
+                    synchronized(frameSyncLock) {
+                        frameAvailable = true
+                        frameSyncLock.notifyAll()
+                    }
+                }, syncHandler)
+            }
+            decoderSurfaceTexture = activeSt
+            val decSurf = Surface(activeSt)
+            decoderSurface = decSurf
+
+            val videoMime = videoFormat.getString(MediaFormat.KEY_MIME) ?: return false
+            val activeDecoder = MediaCodec.createDecoderByType(videoMime)
+            decoder = activeDecoder
+            activeDecoder.configure(videoFormat, decSurf, null, 0)
+            activeDecoder.start()
+
+            extractor.selectTrack(videoTrackIndex)
+            val activeMuxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            muxer = activeMuxer
+            var muxerVideoTrack = -1
+            var muxerAudioTrack = -1
+
+            val baseProfile = ProGpuPhotoRenderer.resolveSharedFilmProfile(snapLabFilterId)
+            val baseIntNorm = snapLabFilterInt / 100f
+            val labBriNorm = snapLabBri / 220f
+            val labConNorm = if (snapLabCon >= 0) 1f + snapLabCon / 125f else 1f + snapLabCon / 185f
+            val labSatNorm = snapLabSat / 100f
+            val labTempNorm = snapLabTemp / 100f
+            val labTintNorm = snapLabTint / 100f
+            val labHighNorm = snapLabHigh / 100f
+            val labShadNorm = snapLabShad / 100f
+            val labSharpNorm = snapLabSharp / 100f
+            val labFadeNorm = (snapLabFade / 100f) * 0.16f
+            val labVigNorm = ((snapLabVig / 100f) * 0.82f + baseProfile.vignetteBoost * baseIntNorm).coerceIn(0f, 0.92f)
+            val labGrainNorm = ((snapLabGrain / 100f) * 0.28f + baseProfile.grainBoost * baseIntNorm).coerceIn(0f, 0.45f)
+
+            val identityMvp = FloatArray(16).apply { Matrix.setIdentityM(this, 0) }
+            val localTexMatrix = FloatArray(16)
+            val decInfo = MediaCodec.BufferInfo()
+            val encInfo = MediaCodec.BufferInfo()
+
+            var inputDone = false
+            var decoderDone = false
+            var encoderDone = false
+            var eosSignaledToEncoder = false
+            var firstPtsUs = -1L
+
+            fun drainEncoder(endOfStream: Boolean) {
+                if (endOfStream && !eosSignaledToEncoder) {
+                    eosSignaledToEncoder = true
+                    activeEncoder.signalEndOfInputStream()
+                }
+                while (true) {
+                    val outIdx = activeEncoder.dequeueOutputBuffer(encInfo, if (endOfStream) 10_000L else 0L)
+                    if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER) {
+                        if (!endOfStream) break
+                    } else if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        if (!muxerStarted) {
+                            muxerVideoTrack = activeMuxer.addTrack(activeEncoder.outputFormat)
+                            if (audioFormat != null) {
+                                muxerAudioTrack = try { activeMuxer.addTrack(audioFormat) } catch (_: Throwable) { -1 }
+                            }
+                            if (rotationDeg == 90 || rotationDeg == 180 || rotationDeg == 270) {
+                                activeMuxer.setOrientationHint(rotationDeg)
+                            }
+                            activeMuxer.start()
+                            muxerStarted = true
+                        }
+                    } else if (outIdx >= 0) {
+                        val encBuf = activeEncoder.getOutputBuffer(outIdx)
+                        if (encBuf != null && encInfo.size > 0 && (encInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 && muxerStarted && muxerVideoTrack >= 0) {
+                            encBuf.position(encInfo.offset)
+                            encBuf.limit(encInfo.offset + encInfo.size)
+                            activeMuxer.writeSampleData(muxerVideoTrack, encBuf, encInfo)
+                            encodedFrameCount++
+                        }
+                        val isEos = (encInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
+                        activeEncoder.releaseOutputBuffer(outIdx, false)
+                        if (isEos) {
+                            encoderDone = true
+                            break
+                        }
+                    }
+                }
+            }
+
+            while (!encoderDone) {
+                if (!inputDone) {
+                    val inIdx = activeDecoder.dequeueInputBuffer(10_000L)
+                    if (inIdx >= 0) {
+                        val inBuf = activeDecoder.getInputBuffer(inIdx)
+                        if (inBuf != null) {
+                            val sampleSize = extractor.readSampleData(inBuf, 0)
+                            if (sampleSize < 0) {
+                                activeDecoder.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                inputDone = true
+                            } else {
+                                val ptsUs = extractor.sampleTime
+                                val flags = if ((extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
+                                activeDecoder.queueInputBuffer(inIdx, 0, sampleSize, ptsUs, flags)
+                                extractor.advance()
+                            }
+                        }
+                    }
+                }
+
+                if (!decoderDone) {
+                    val decIdx = activeDecoder.dequeueOutputBuffer(decInfo, 10_000L)
+                    if (decIdx >= 0) {
+                        val isEos = (decInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
+                        val doRender = decInfo.size > 0 && !isEos
+                        synchronized(frameSyncLock) { frameAvailable = false }
+                        activeDecoder.releaseOutputBuffer(decIdx, doRender)
+                        if (doRender) {
+                            synchronized(frameSyncLock) {
+                                val deadline = System.currentTimeMillis() + 600L
+                                while (!frameAvailable && System.currentTimeMillis() < deadline) {
+                                    frameSyncLock.wait(100L)
+                                }
+                            }
+                            if (frameAvailable) {
+                                if (firstPtsUs < 0L) firstPtsUs = decInfo.presentationTimeUs
+                                val relTimeSec = ((decInfo.presentationTimeUs - firstPtsUs).coerceAtLeast(0L)) / 1_000_000f
+                                activeSt.updateTexImage()
+                                activeSt.getTransformMatrix(localTexMatrix)
+
+                                GLES20.glViewport(0, 0, encW, encH)
+                                GLES20.glUseProgram(tProgram)
+                                GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+                                GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, tOesTex)
+                                if (locSTex >= 0) GLES20.glUniform1i(locSTex, 0)
+                                localQuad.position(0)
+                                GLES20.glVertexAttribPointer(locAPos, 2, GLES20.GL_FLOAT, false, 16, localQuad)
+                                GLES20.glEnableVertexAttribArray(locAPos)
+                                localQuad.position(2)
+                                GLES20.glVertexAttribPointer(locATex, 2, GLES20.GL_FLOAT, false, 16, localQuad)
+                                GLES20.glEnableVertexAttribArray(locATex)
+
+                                GLES20.glUniformMatrix4fv(locMvp, 1, false, identityMvp, 0)
+                                GLES20.glUniformMatrix4fv(locTexMtx, 1, false, localTexMatrix, 0)
+                                GLES20.glUniform1i(locFilterMode, snapFilterCode)
+                                GLES20.glUniform1i(locEffectMode, snapEffectCode)
+                                GLES20.glUniform1f(locEffectInt, snapEffectInt)
+                                GLES20.glUniform3f(locAdj, snapBriVal, snapConVal, snapSatVal)
+                                GLES20.glUniform1f(locNight, if (snapNight) 1f else 0f)
+                                GLES20.glUniform1f(locTime, relTimeSec)
+                                GLES20.glUniform2f(locTexelSize, 1f / encW.toFloat(), 1f / encH.toFloat())
+                                GLES20.glUniform3f(locMotion, 0f, 0f, 0f)
+                                if (locExtraFlags >= 0) {
+                                    GLES20.glUniform3f(
+                                        locExtraFlags,
+                                        if (snapFilmGrain) 1f else 0f,
+                                        if (snapVignette) 1f else 0f,
+                                        if (snapCineFlare) 1f else 0f
+                                    )
+                                }
+                                if (locUseColorMat >= 0) GLES20.glUniform1f(locUseColorMat, if (snapUseMat) 1f else 0f)
+                                if (snapUseMat) {
+                                    if (locColorMat >= 0) GLES20.glUniformMatrix3fv(locColorMat, 1, false, snapMat3, 0)
+                                    if (locColorOff >= 0) GLES20.glUniform3f(locColorOff, snapOff3[0], snapOff3[1], snapOff3[2])
+                                }
+                                if (locDeSqueeze >= 0) GLES20.glUniform1f(locDeSqueeze, snapDeSqueeze)
+                                if (locCustomFilter >= 0) {
+                                    if (snapCustomEnabled && !snapUseMat) {
+                                        GLES20.glUniform4f(locCustomFilter, snapCustomBri, snapCustomCon, if (snapCustomGray) 0f else snapCustomSat, 1f)
+                                    } else {
+                                        GLES20.glUniform4f(locCustomFilter, 0f, 1f, 1f, 0f)
+                                    }
+                                }
+                                if (locLabTone >= 0) GLES20.glUniform4f(locLabTone, baseIntNorm, labConNorm, labHighNorm, labShadNorm)
+                                if (locLabColor >= 0) GLES20.glUniform4f(locLabColor, labSatNorm, labTempNorm, labTintNorm, labFadeNorm)
+                                if (locLabFinish >= 0) GLES20.glUniform4f(locLabFinish, labSharpNorm, labVigNorm, labGrainNorm, labBriNorm)
+                                if (locBaseCurve >= 0) GLES20.glUniform4f(locBaseCurve, baseProfile.toeLift, baseProfile.sContrast, baseProfile.shoulderSoft, if (baseProfile.isMono) 0f else baseProfile.saturation)
+                                if (locBaseShadow >= 0) GLES20.glUniform3f(locBaseShadow, baseProfile.shadowR, baseProfile.shadowG, baseProfile.shadowB)
+                                if (locBaseMid >= 0) GLES20.glUniform3f(locBaseMid, baseProfile.midR, baseProfile.midG, baseProfile.midB)
+                                if (locBaseHigh >= 0) GLES20.glUniform3f(locBaseHigh, baseProfile.highR, baseProfile.highG, baseProfile.highB)
+                                if (locBaseFlags >= 0) GLES20.glUniform4f(locBaseFlags, if (baseProfile.isMono) 1f else 0f, baseProfile.skinProtect, if (baseProfile.id != 0) 1f else 0f, if (snapCompareBypass) 1f else 0f)
+                                if (locStyleParams >= 0) GLES20.glUniform4f(locStyleParams, snapStyleParams[0], snapStyleParams[1], snapStyleParams[2], snapStyleParams[3])
+                                if (locAtmosMode >= 0) GLES20.glUniform1i(locAtmosMode, snapAtmosCode)
+                                if (locAtmosParams >= 0) GLES20.glUniform4f(locAtmosParams, snapAtmosParams[0], snapAtmosParams[1], snapAtmosParams[2], snapAtmosParams[3])
+                                if (locBeautyMode >= 0) GLES20.glUniform1i(locBeautyMode, snapBeautyCode)
+                                if (locBeautyParams >= 0) GLES20.glUniform4f(locBeautyParams, snapBeautyParams[0], snapBeautyParams[1], snapBeautyParams[2], snapBeautyParams[3])
+                                if (locVideoFlags >= 0) GLES20.glUniform2f(locVideoFlags, 1f, snapThermalScale)
+
+                                GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+
+                                if (tOvlProgram != 0 && tOvlTex != 0 && activeOvlBmp != null) {
+                                    val rotMode = if (encW > encH && activeOvlBmp.width < activeOvlBmp.height) {
+                                        if (snapOverlayFront) 3 else 1
+                                    } else 0
+                                    GLES20.glEnable(GLES20.GL_BLEND)
+                                    GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+                                    GLES20.glUseProgram(tOvlProgram)
+                                    localQuad.position(0)
+                                    GLES20.glVertexAttribPointer(tOvlAPos, 2, GLES20.GL_FLOAT, false, 16, localQuad)
+                                    GLES20.glEnableVertexAttribArray(tOvlAPos)
+                                    localQuad.position(2)
+                                    GLES20.glVertexAttribPointer(tOvlATex, 2, GLES20.GL_FLOAT, false, 16, localQuad)
+                                    GLES20.glEnableVertexAttribArray(tOvlATex)
+                                    GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+                                    GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tOvlTex)
+                                    if (tOvlTexLoc >= 0) GLES20.glUniform1i(tOvlTexLoc, 0)
+                                    if (tOvlRotLoc >= 0) GLES20.glUniform1i(tOvlRotLoc, rotMode)
+                                    GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+                                    GLES20.glDisable(GLES20.GL_BLEND)
+                                }
+
+                                EGLExt.eglPresentationTimeANDROID(tDisplay, tSurface, decInfo.presentationTimeUs * 1000L)
+                                EGL14.eglSwapBuffers(tDisplay, tSurface)
+                                drainEncoder(false)
+                            }
+                        }
+                        if (isEos) {
+                            decoderDone = true
+                            drainEncoder(true)
+                        }
+                    } else if (decIdx == MediaCodec.INFO_TRY_AGAIN_LATER) {
+                        drainEncoder(false)
+                    }
+                } else {
+                    drainEncoder(true)
+                }
+            }
+
+            // Losslessly copy original AAC audio track into the GPU-baked MP4
+            if (muxerStarted && muxerAudioTrack >= 0 && audioTrackIndex >= 0) {
+                val audioExtractor = MediaExtractor()
+                try {
+                    audioExtractor.setDataSource(inputFile.absolutePath)
+                    audioExtractor.selectTrack(audioTrackIndex)
+                    val audioBuf = ByteBuffer.allocateDirect(256 * 1024)
+                    val audioInfo = MediaCodec.BufferInfo()
+                    while (true) {
+                        audioBuf.clear()
+                        val sz = audioExtractor.readSampleData(audioBuf, 0)
+                        if (sz < 0) break
+                        audioInfo.offset = 0
+                        audioInfo.size = sz
+                        audioInfo.presentationTimeUs = audioExtractor.sampleTime.coerceAtLeast(0L)
+                        audioInfo.flags = if ((audioExtractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
+                        activeMuxer.writeSampleData(muxerAudioTrack, audioBuf, audioInfo)
+                        if (!audioExtractor.advance()) break
+                    }
+                } catch (audioErr: Throwable) {
+                    Log.w(TAG, "Audio passthrough copy skipped: ${audioErr.message}")
+                } finally {
+                    try { audioExtractor.release() } catch (_: Throwable) {}
+                }
+            }
+
+            return encodedFrameCount > 0 && outputFile.exists() && outputFile.length() > 2048L
+        } catch (t: Throwable) {
+            Log.e(TAG, "GPU video effect transcode error: ${t.message}", t)
+            return false
+        } finally {
+            try { if (muxerStarted) muxer?.stop() } catch (_: Throwable) {}
+            try { muxer?.release() } catch (_: Throwable) {}
+            try { decoder?.stop() } catch (_: Throwable) {}
+            try { decoder?.release() } catch (_: Throwable) {}
+            try { encoder?.stop() } catch (_: Throwable) {}
+            try { encoder?.release() } catch (_: Throwable) {}
+            try { extractor.release() } catch (_: Throwable) {}
+            try { decoderSurface?.release() } catch (_: Throwable) {}
+            try { decoderSurfaceTexture?.release() } catch (_: Throwable) {}
+            try { encoderInputSurface?.release() } catch (_: Throwable) {}
+            try { syncThread?.quitSafely() } catch (_: Throwable) {}
+            try { if (snapOverlayBmp != null && !snapOverlayBmp.isRecycled) snapOverlayBmp.recycle() } catch (_: Throwable) {}
+            if (tDisplay != EGL14.EGL_NO_DISPLAY) {
+                try {
+                    if (tOesTex != 0) GLES20.glDeleteTextures(1, intArrayOf(tOesTex), 0)
+                    if (tOvlTex != 0) GLES20.glDeleteTextures(1, intArrayOf(tOvlTex), 0)
+                    if (tProgram != 0) GLES20.glDeleteProgram(tProgram)
+                    if (tOvlProgram != 0) GLES20.glDeleteProgram(tOvlProgram)
+                    EGL14.eglMakeCurrent(tDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+                    if (tSurface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(tDisplay, tSurface)
+                    if (tContext != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(tDisplay, tContext)
+                    EGL14.eglReleaseThread()
+                } catch (_: Throwable) {}
+            }
         }
     }
 
