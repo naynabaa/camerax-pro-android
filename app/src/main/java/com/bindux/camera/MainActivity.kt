@@ -1117,17 +1117,12 @@ class MainActivity : AppCompatActivity() {
             ((if (isLandscape) 18 else 14) * dp).toInt(),
             ((if (isLandscape) 4 else 10) * dp).toInt()
         )
-        // 2. Top Status / Recording Pill: in Landscape align on the same top row between Flash & Eye buttons so it NEVER overlaps Panorama Filmstrip!
+        // 2. Top Status / Recording Pill: center cleanly inside proModeBar between [Flash][FX] and [Eye] in BOTH Portrait and Landscape so it NEVER hides behind FILTERS|EFFECTS or overlaps Panorama!
         (viewBinding.recordingTimer.layoutParams as? androidx.constraintlayout.widget.ConstraintLayout.LayoutParams)?.let { lp ->
-            if (isLandscape) {
-                lp.topToBottom = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.UNSET
-                lp.topToTop = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.PARENT_ID
-                lp.topMargin = (8 * dp).toInt()
-            } else {
-                lp.topToTop = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.UNSET
-                lp.topToBottom = viewBinding.proModeBar.id
-                lp.topMargin = (8 * dp).toInt()
-            }
+            lp.topToBottom = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.UNSET
+            lp.topToTop = viewBinding.proModeBar.id
+            lp.bottomToBottom = viewBinding.proModeBar.id
+            lp.topMargin = 0
             viewBinding.recordingTimer.layoutParams = lp
         }
         // 3. Bottom Action Deck & Shutter: scale cleanly in Landscape so shutter ring never clips off the bottom edge!
@@ -2472,8 +2467,8 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
 
-                    // Real-Time Laplacian Sharpness Monitor: Auto Blur Clearing (runs every 320ms, zero allocations)
-                    if (isAutoBlurClearEnabled && !isAfAeLocked && !isPanoramaCapturing && !thermalComplexityReduced && (nowMs - lastBlurCheckMs) >= 320L) {
+                    // Real-Time Laplacian Sharpness Monitor: Auto Blur Clearing (paused during recording, artistic styles, or Effects drawer tuning)
+                    if (isAutoBlurClearEnabled && !isAfAeLocked && recording == null && activeStyleEffectId == "none" && !isFilterDialDockOpen() && !isPanoramaCapturing && !thermalComplexityReduced && (nowMs - lastBlurCheckMs) >= 320L) {
                         lastBlurCheckMs = nowMs
                         try {
                             val yPlane = imageProxy.planes[0]
@@ -2982,6 +2977,7 @@ class MainActivity : AppCompatActivity() {
             isPreviewCameraEffectActive = false
 
             val isPhotoType = cameraMode == CameraMode.PHOTO || cameraMode == CameraMode.PORTRAIT || cameraMode == CameraMode.NIGHT || cameraMode == CameraMode.PANORAMA
+            val activeViewPort = viewBinding.viewFinder.viewPort
             if (cameraMode == CameraMode.AR_LENS) {
                 // AR LENS Mode keeps ImageAnalysis ALIVE across all fallback tiers so MediaPipe Face/Hand/Pose tracking never dies!
                 val proc = openGLProcessor ?: OpenGLSurfaceProcessor().also { openGLProcessor = it }
@@ -2996,12 +2992,13 @@ class MainActivity : AppCompatActivity() {
                         .addUseCase(videoCapture!!)
                         .addUseCase(imageAnalysis!!)
                         .addEffect(effect)
+                    activeViewPort?.let { groupBuilder.setViewPort(it) }
                     camera = cameraProvider.bindToLifecycle(this, lensFacing, groupBuilder.build())
                     cameraEffect = effect
                     isPreviewCameraEffectActive = true
                     isArImageCaptureBound = true
                     boundArCombo = true
-                } catch (effectErr: Exception) {
+                } catch (effectErr: Throwable) {
                     Log.w(TAG, "AR LENS CameraEffect 4-use-case bind unsupported on HAL, retrying 3-use-case with ImageAnalysis preserved", effectErr)
                     cameraEffect = null
                     isPreviewCameraEffectActive = false
@@ -3015,12 +3012,13 @@ class MainActivity : AppCompatActivity() {
                             .addUseCase(videoCapture!!)
                             .addUseCase(imageAnalysis!!)
                             .addEffect(effect)
+                        activeViewPort?.let { groupBuilder.setViewPort(it) }
                         camera = cameraProvider.bindToLifecycle(this, lensFacing, groupBuilder.build())
                         cameraEffect = effect
                         isPreviewCameraEffectActive = true
                         isArImageCaptureBound = false
                         boundArCombo = true
-                    } catch (threeUcErr: Exception) {
+                    } catch (threeUcErr: Throwable) {
                         Log.w(TAG, "AR LENS Preview+Video+Analysis CameraEffect unsupported on HAL, retrying Video-only CameraEffect", threeUcErr)
                         cameraEffect = null
                         isPreviewCameraEffectActive = false
@@ -3035,12 +3033,13 @@ class MainActivity : AppCompatActivity() {
                             .addUseCase(videoCapture!!)
                             .addUseCase(imageAnalysis!!)
                             .addEffect(effect)
+                        activeViewPort?.let { groupBuilder.setViewPort(it) }
                         camera = cameraProvider.bindToLifecycle(this, lensFacing, groupBuilder.build())
                         cameraEffect = effect
                         isPreviewCameraEffectActive = false
                         isArImageCaptureBound = false
                         boundArCombo = true
-                    } catch (vidOnlyErr: Exception) {
+                    } catch (vidOnlyErr: Throwable) {
                         Log.w(TAG, "AR LENS Video-only CameraEffect unsupported on HAL, retrying plain 4-use-case", vidOnlyErr)
                         cameraEffect = null
                         isPreviewCameraEffectActive = false
@@ -3085,6 +3084,7 @@ class MainActivity : AppCompatActivity() {
                             .addUseCase(imageCapture!!)
                             .addUseCase(imageAnalysis!!)
                             .addEffect(effect)
+                        activeViewPort?.let { groupBuilder.setViewPort(it) }
                         camera = cameraProvider.bindToLifecycle(this, effectiveSelector, groupBuilder.build())
                         cameraEffect = effect
                         isPreviewCameraEffectActive = true
@@ -3102,6 +3102,7 @@ class MainActivity : AppCompatActivity() {
                                 .addUseCase(preview)
                                 .addUseCase(imageCapture!!)
                                 .addEffect(effect)
+                            activeViewPort?.let { groupBuilder.setViewPort(it) }
                             camera = cameraProvider.bindToLifecycle(this, effectiveSelector, groupBuilder.build())
                             cameraEffect = effect
                             isPreviewCameraEffectActive = true
@@ -3120,7 +3121,7 @@ class MainActivity : AppCompatActivity() {
                 val proc = openGLProcessor ?: OpenGLSurfaceProcessor().also { openGLProcessor = it }
                 syncAllStateToOpenGLProcessor()
                 var boundWithEffect = false
-                // Tier 1: Preview + VideoCapture + ImageAnalysis + Shared GPU CameraEffect
+                // Tier 1: Preview + VideoCapture + ImageAnalysis + Shared GPU CameraEffect (CameraX 1.4.1 StreamSharing + ViewPort)
                 try {
                     val effect = OpenGLSurfaceProcessor.createCameraEffect(proc, proc.getExecutor())
                     val groupBuilder = UseCaseGroup.Builder()
@@ -3128,16 +3129,17 @@ class MainActivity : AppCompatActivity() {
                         .addUseCase(videoCapture!!)
                         .addUseCase(imageAnalysis!!)
                         .addEffect(effect)
+                    activeViewPort?.let { groupBuilder.setViewPort(it) }
                     camera = cameraProvider.bindToLifecycle(this, lensFacing, groupBuilder.build())
                     cameraEffect = effect
                     isPreviewCameraEffectActive = true
                     boundWithEffect = true
-                } catch (effectErr: Exception) {
-                    Log.w(TAG, "CameraEffect 3-use-case VideoCapture binding unsupported on HAL, retrying without ImageAnalysis to preserve video effects", effectErr)
+                } catch (effectErr: Throwable) {
+                    Log.w(TAG, "CameraEffect 3-use-case VideoCapture binding unsupported on HAL, retrying without ImageAnalysis to preserve GPU video effects", effectErr)
                     cameraEffect = null
                     isPreviewCameraEffectActive = false
                 }
-                // Tier 2: Preview + VideoCapture + Shared GPU CameraEffect (works on 99% of Android HALs so effects bake into MP4!)
+                // Tier 2: Preview + VideoCapture + Shared GPU CameraEffect (works across CameraX 1.4.1 StreamSharing HALs so effects bake 1:1 into MP4!)
                 if (!boundWithEffect) {
                     try {
                         val effect = OpenGLSurfaceProcessor.createCameraEffect(proc, proc.getExecutor())
@@ -3145,11 +3147,12 @@ class MainActivity : AppCompatActivity() {
                             .addUseCase(preview)
                             .addUseCase(videoCapture!!)
                             .addEffect(effect)
+                        activeViewPort?.let { groupBuilder.setViewPort(it) }
                         camera = cameraProvider.bindToLifecycle(this, lensFacing, groupBuilder.build())
                         cameraEffect = effect
                         isPreviewCameraEffectActive = true
                         boundWithEffect = true
-                    } catch (tier2Err: Exception) {
+                    } catch (tier2Err: Throwable) {
                         Log.w(TAG, "Shared Preview+Video CameraEffect unsupported on HAL, retrying Video-only CameraEffect", tier2Err)
                         cameraEffect = null
                         isPreviewCameraEffectActive = false
@@ -3163,11 +3166,12 @@ class MainActivity : AppCompatActivity() {
                             .addUseCase(preview)
                             .addUseCase(videoCapture!!)
                             .addEffect(effect)
+                        activeViewPort?.let { groupBuilder.setViewPort(it) }
                         camera = cameraProvider.bindToLifecycle(this, lensFacing, groupBuilder.build())
                         cameraEffect = effect
                         isPreviewCameraEffectActive = false
                         boundWithEffect = true
-                    } catch (tier3Err: Exception) {
+                    } catch (tier3Err: Throwable) {
                         Log.w(TAG, "Video-only CameraEffect unsupported on HAL, falling back to standard VideoCapture", tier3Err)
                         cameraEffect = null
                         isPreviewCameraEffectActive = false
@@ -5026,7 +5030,12 @@ class MainActivity : AppCompatActivity() {
                 hudNoticeRunnable?.let { hudNoticeHandler.removeCallbacks(it) }
                 viewBinding.proOverlayView.isHudNoticeVisible = true
                 viewBinding.tvHudNotice.text = text
-                viewBinding.tvHudNotice.setTextColor(if (isWarning) Color.parseColor("#F59E0B") else Color.parseColor("#34D399"))
+                viewBinding.tvHudNotice.setTextColor(if (isWarning) Color.parseColor("#F59E0B") else Color.parseColor("#F5C451"))
+                viewBinding.layoutHudNotice.translationY = if (viewBinding.effectsStudioDrawer.root.visibility == View.VISIBLE) {
+                    78f * resources.displayMetrics.density
+                } else {
+                    0f
+                }
                 viewBinding.layoutHudNotice.visibility = View.VISIBLE
                 viewBinding.layoutHudNotice.alpha = 1.0f
                 hudNoticeRunnable = Runnable {
@@ -8017,12 +8026,14 @@ class MainActivity : AppCompatActivity() {
                         isRecordingPaused = false
                         updateCaptureButtonVisual(isRecordingActive = true)
                         viewBinding.recordingTimer.visibility = View.VISIBLE
+                        viewBinding.recordingTimer.setBackgroundResource(R.drawable.bg_recording_badge)
                         viewBinding.tvRecordingStatus.text = if (cameraMode == CameraMode.AR_LENS) {
                             if (isArRecordingLocked) "AR REC · LOCK" else "AR REC"
                         } else if (isSlowMoRecording) {
                             "SLOW REC"
                         } else "REC"
                         viewBinding.tvRecordingStatus.setTextColor(Color.parseColor("#EF4444"))
+                        viewBinding.recordingDot.setBackgroundResource(R.drawable.bg_red_dot)
                         viewBinding.recordingDot.visibility = View.VISIBLE
                         viewBinding.btnPauseResume.visibility = if (cameraMode == CameraMode.AR_LENS && !isArRecordingLocked) View.GONE else View.VISIBLE
                         viewBinding.btnGallery.visibility = View.VISIBLE
@@ -8112,30 +8123,28 @@ class MainActivity : AppCompatActivity() {
                         timeWhenStopped = 0L
                         viewBinding.btnPauseResume.visibility = View.GONE
                         viewBinding.btnGallery.visibility = View.VISIBLE
+                        viewBinding.recordingTimer.setBackgroundResource(R.drawable.bg_pill_badge)
+                        viewBinding.recordingDot.visibility = View.GONE
                         if (cameraMode == CameraMode.AR_LENS) {
                             viewBinding.tvRecordingStatus.text = "AR LENS"
-                            viewBinding.tvRecordingStatus.setTextColor(Color.parseColor("#E879F9"))
-                            viewBinding.recordingDot.setBackgroundResource(R.drawable.bg_green_dot)
-                            viewBinding.recordingDot.visibility = View.VISIBLE
-                            viewBinding.chronometer.text = "TAP PHOTO · HOLD 0.5S VID"
-                            viewBinding.chronometer.setTextColor(Color.parseColor("#F0ABFC"))
+                            viewBinding.tvRecordingStatus.setTextColor(Color.parseColor("#F5C451"))
+                            viewBinding.chronometer.text = "TAP · HOLD"
+                            viewBinding.chronometer.setTextColor(Color.parseColor("#E4E4E7"))
                             updateCaptureButtonVisual(isRecordingActive = false)
                             // Keep legacy dock hidden; restore the modern AR category bar & floating menu cleanly
                             viewBinding.arLensModeDock.root.visibility = View.GONE
                             refreshFloatingModeMenu()
                         } else if (cameraMode == CameraMode.SLOW_MO) {
                             viewBinding.tvRecordingStatus.text = "SLOW-MO"
-                            viewBinding.tvRecordingStatus.setTextColor(Color.parseColor("#FACC15"))
-                            viewBinding.recordingDot.setBackgroundResource(R.drawable.bg_green_dot)
-                            viewBinding.recordingDot.visibility = View.VISIBLE
+                            viewBinding.tvRecordingStatus.setTextColor(Color.parseColor("#F5C451"))
                             viewBinding.chronometer.text = activeSlowMoFpsLabel
-                            viewBinding.chronometer.setTextColor(Color.parseColor("#FEF08A"))
+                            viewBinding.chronometer.setTextColor(Color.parseColor("#E4E4E7"))
                             updateCaptureButtonVisual(isRecordingActive = false)
                         } else {
-                            viewBinding.tvRecordingStatus.text = "STANDBY"
-                            viewBinding.tvRecordingStatus.setTextColor(ContextCompat.getColor(this, android.R.color.darker_gray))
-                            viewBinding.recordingDot.visibility = View.GONE
-                            viewBinding.chronometer.text = "00:00:00"
+                            viewBinding.tvRecordingStatus.text = "VIDEO"
+                            viewBinding.tvRecordingStatus.setTextColor(Color.parseColor("#F5C451"))
+                            viewBinding.chronometer.text = "00:00"
+                            viewBinding.chronometer.setTextColor(Color.parseColor("#D4D4D8"))
                             updateCaptureButtonVisual(isRecordingActive = false)
                         }
 
@@ -10861,8 +10870,7 @@ class MainActivity : AppCompatActivity() {
         if (!silent) {
             val initialColor = when {
                 lockAfAe -> "#F59E0B"
-                isAutoClear -> "#38BDF8"
-                else -> "#FACC15"
+                else -> "#F5C451"
             }
             animateFocusRing(clampedX, clampedY, initialColor, keepVisible = lockAfAe)
             if (!isAutoClear) {
@@ -10876,13 +10884,11 @@ class MainActivity : AppCompatActivity() {
                 val result = future.get()
                 if (result.isFocusSuccessful) {
                     if (!silent) {
-                        val confirmColor = if (lockAfAe) "#F59E0B" else "#34D399"
+                        val confirmColor = if (lockAfAe) "#F59E0B" else "#FFF8E7"
                         animateFocusRing(clampedX, clampedY, confirmColor, keepVisible = lockAfAe, pulseScale = 1.06f)
                         if (lockAfAe) {
                             window.decorView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                             showHudNotice("AF/AE Locked • Tap anywhere to unlock")
-                        } else if (isAutoClear && cameraMode != CameraMode.PANORAMA) {
-                            showHudNotice("Auto Blur Cleared • Sharp")
                         }
                     }
                 } else if (!isAutoClear && !lockAfAe) {
@@ -10905,14 +10911,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun triggerAutoBlurClearSweep(silent: Boolean = false) {
-        if (!isAutoBlurClearEnabled || isAfAeLocked) return
+        if (!isAutoBlurClearEnabled || isAfAeLocked || recording != null) return
         val vfW = viewBinding.viewFinder.width.toFloat()
         val vfH = viewBinding.viewFinder.height.toFloat()
         if (vfW <= 1f || vfH <= 1f) return
         val targetX = vfW * lastFocusNormX.coerceIn(0.2f, 0.8f)
         val targetY = vfH * lastFocusNormY.coerceIn(0.2f, 0.8f)
-        // Run silently during AR Lens / Snap Magic so floating focus boxes & toast banners don't clutter the AR scene
-        val effectiveSilent = silent || cameraMode == CameraMode.AR_LENS
+        // Always sharpen silently in the background so phantom focus boxes & green toasts never interrupt framing, recording, or art effects
+        val effectiveSilent = true
         triggerTapToFocusAndClearBlur(targetX, targetY, lockAfAe = false, isAutoClear = true, silent = effectiveSilent)
     }
 

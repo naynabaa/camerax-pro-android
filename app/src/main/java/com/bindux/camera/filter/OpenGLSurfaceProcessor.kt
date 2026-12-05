@@ -43,6 +43,7 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
     private var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
     private var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
     private var eglConfig: EGLConfig? = null
+    private var eglFallbackConfig: EGLConfig? = null
     private var pbufferSurface: EGLSurface = EGL14.EGL_NO_SURFACE
 
     private var glProgram = 0
@@ -576,19 +577,49 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
         val version = IntArray(2)
         EGL14.eglInitialize(eglDisplay, version, 0, version, 1)
 
-        val attribList = intArrayOf(
+        val attribListRecordable = intArrayOf(
             EGL14.EGL_RED_SIZE, 8,
             EGL14.EGL_GREEN_SIZE, 8,
             EGL14.EGL_BLUE_SIZE, 8,
             EGL14.EGL_ALPHA_SIZE, 8,
+            EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT or EGL14.EGL_PBUFFER_BIT,
             EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
             EGL_RECORDABLE_ANDROID, 1,
             EGL14.EGL_NONE
         )
+        val attribListNoAlpha = intArrayOf(
+            EGL14.EGL_RED_SIZE, 8,
+            EGL14.EGL_GREEN_SIZE, 8,
+            EGL14.EGL_BLUE_SIZE, 8,
+            EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT or EGL14.EGL_PBUFFER_BIT,
+            EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+            EGL_RECORDABLE_ANDROID, 1,
+            EGL14.EGL_NONE
+        )
+        val attribListBasic = intArrayOf(
+            EGL14.EGL_RED_SIZE, 8,
+            EGL14.EGL_GREEN_SIZE, 8,
+            EGL14.EGL_BLUE_SIZE, 8,
+            EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+            EGL14.EGL_NONE
+        )
         val configs = arrayOfNulls<EGLConfig>(1)
         val numConfigs = IntArray(1)
-        EGL14.eglChooseConfig(eglDisplay, attribList, 0, configs, 0, 1, numConfigs, 0)
+        if (!EGL14.eglChooseConfig(eglDisplay, attribListRecordable, 0, configs, 0, 1, numConfigs, 0) || numConfigs[0] <= 0) {
+            EGL14.eglChooseConfig(eglDisplay, attribListNoAlpha, 0, configs, 0, 1, numConfigs, 0)
+        }
+        if (configs[0] == null) {
+            EGL14.eglChooseConfig(eglDisplay, attribListBasic, 0, configs, 0, 1, numConfigs, 0)
+        }
         eglConfig = configs[0] ?: throw RuntimeException("Unable to choose EGLConfig")
+
+        val fbConfigs = arrayOfNulls<EGLConfig>(1)
+        val fbNum = IntArray(1)
+        if (EGL14.eglChooseConfig(eglDisplay, attribListNoAlpha, 0, fbConfigs, 0, 1, fbNum, 0) && fbNum[0] > 0) {
+            eglFallbackConfig = fbConfigs[0]
+        } else if (EGL14.eglChooseConfig(eglDisplay, attribListBasic, 0, fbConfigs, 0, 1, fbNum, 0) && fbNum[0] > 0) {
+            eglFallbackConfig = fbConfigs[0]
+        }
 
         val ctxAttribs = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE)
         eglContext = EGL14.eglCreateContext(eglDisplay, eglConfig, EGL14.EGL_NO_CONTEXT, ctxAttribs, 0)
@@ -798,14 +829,28 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
                 val outSurface = surfaceOutput.getSurface(glExecutor) {
                     removeOutputSurface(surfaceOutput)
                 }
-                val eglSurface = EGL14.eglCreateWindowSurface(
+                var eglSurface = EGL14.eglCreateWindowSurface(
                     eglDisplay,
                     eglConfig,
                     outSurface,
                     intArrayOf(EGL14.EGL_NONE),
                     0
                 )
-                outputSurfaces.add(OutputHolder(surfaceOutput, eglSurface))
+                if ((eglSurface == null || eglSurface == EGL14.EGL_NO_SURFACE) && eglFallbackConfig != null) {
+                    eglSurface = EGL14.eglCreateWindowSurface(
+                        eglDisplay,
+                        eglFallbackConfig,
+                        outSurface,
+                        intArrayOf(EGL14.EGL_NONE),
+                        0
+                    )
+                }
+                if (eglSurface != null && eglSurface != EGL14.EGL_NO_SURFACE) {
+                    outputSurfaces.add(OutputHolder(surfaceOutput, eglSurface))
+                } else {
+                    Log.e(TAG, "Failed to create EGLWindowSurface for targets=${surfaceOutput.targets}")
+                    surfaceOutput.close()
+                }
             } catch (e: Exception) {
                 Log.e(TAG, "Error configuring output surface: ${e.message}", e)
                 surfaceOutput.close()
@@ -923,13 +968,18 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
                 timeLapsePtsNs = 0L
             }
 
-            for (holder in outputSurfaces) {
+            for (holder in outputSurfaces.toList()) {
                 val out = holder.surfaceOutput
+                if (holder.eglSurface == EGL14.EGL_NO_SURFACE) continue
                 val isVideoCaptureTarget = (out.targets and CameraEffect.VIDEO_CAPTURE) != 0
                 if (isVideoCaptureTarget && isTimeLapseVideoEffect && !allowVideoFrameNow) {
                     continue
                 }
-                EGL14.eglMakeCurrent(eglDisplay, holder.eglSurface, holder.eglSurface, eglContext)
+                try {
+                if (!EGL14.eglMakeCurrent(eglDisplay, holder.eglSurface, holder.eglSurface, eglContext)) {
+                    Log.w(TAG, "eglMakeCurrent skipped for target=${out.targets}")
+                    continue
+                }
 
                 val effectiveZoom = (if (eisEnabled) eisOverscanZoom else 1.0f) * effectZoom
                 val activeHorizonRoll = when (activeEffectId) {
@@ -1212,6 +1262,9 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
                 val outPtsNs = if (isVideoCaptureTarget && isTimeLapseVideoEffect) encodedVideoPtsNs else timestampNs
                 EGLExt.eglPresentationTimeANDROID(eglDisplay, holder.eglSurface, outPtsNs)
                 EGL14.eglSwapBuffers(eglDisplay, holder.eglSurface)
+                } catch (surfErr: Throwable) {
+                    Log.w(TAG, "Surface render error (target=${out.targets}): ${surfErr.message}")
+                }
             }
         } catch (e: Exception) {
             Log.e(TAG, "Frame render error: ${e.message}", e)
@@ -1853,10 +1906,10 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
                 float v1 = max(0.0, q1 / 9.0 - pow(luma(m1), 2.0));
                 float v2 = max(0.0, q2 / 9.0 - pow(luma(m2), 2.0));
                 float v3 = max(0.0, q3 / 9.0 - pow(luma(m3), 2.0));
-                float w0 = 1.0 / (1.0 + v0 * v0 * 3200.0);
-                float w1 = 1.0 / (1.0 + v1 * v1 * 3200.0);
-                float w2 = 1.0 / (1.0 + v2 * v2 * 3200.0);
-                float w3 = 1.0 / (1.0 + v3 * v3 * 3200.0);
+                float w0 = 1.0 / (1.0 + v0 * v0 * 9200.0);
+                float w1 = 1.0 / (1.0 + v1 * v1 * 9200.0);
+                float w2 = 1.0 / (1.0 + v2 * v2 * 9200.0);
+                float w3 = 1.0 / (1.0 + v3 * v3 * 9200.0);
                 return (m0 * w0 + m1 * w1 + m2 * w2 + m3 * w3) / max(w0 + w1 + w2 + w3, 0.001);
             }
 
@@ -2091,21 +2144,22 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
                     vec3 clay = mix(vec3(lum), smoothed, 1.24) * (0.66 + 0.50 * diff) + vec3(spec + rim);
                     color = clamp(clay, 0.0, 1.0);
                 } else if (uEffectMode == 8) {
-                    // FLOW-GUIDED LIVE OIL PAINTING <-> WET-ON-WET WATERCOLOR
-                    float brushSpread = 1.45 + uStyleParams.y * 2.45;
-                    vec3 kuw = mix(kuwaharaOil(uv, brushSpread), smoothed, 0.22);
+                    // FLOW-GUIDED LIVE OIL PAINTING <-> WET-ON-WET WATERCOLOR (Crisp Impasto Strokes)
+                    float brushSpread = 1.25 + uStyleParams.y * 2.15;
+                    vec3 kuw = mix(kuwaharaOil(uv, brushSpread), smoothed, 0.08);
                     float sLum = luma(kuw);
-                    vec2 gOff = uTexelSize * (1.8 + uStyleParams.y * 1.8);
+                    vec2 gOff = uTexelSize * (1.5 + uStyleParams.y * 1.5);
                     float dxL = luma(texture2D(sTexture, clamp(uv + vec2(gOff.x, 0.0), 0.0, 1.0)).rgb) - luma(texture2D(sTexture, clamp(uv - vec2(gOff.x, 0.0), 0.0, 1.0)).rgb);
                     float dyL = luma(texture2D(sTexture, clamp(uv + vec2(0.0, gOff.y), 0.0, 1.0)).rgb) - luma(texture2D(sTexture, clamp(uv - vec2(0.0, gOff.y), 0.0, 1.0)).rgb);
-                    float canvasGain = 0.35 + uStyleParams.z * 1.15;
-                    float bristle = sin((sUv.x * 230.0 + sUv.y * 200.0) + sin((sUv.x - sUv.y) * 52.0) * 1.8) * (0.016 * canvasGain);
-                    float linen = (sin(sUv.x * 320.0) * 0.5 + sin(sUv.y * 320.0) * 0.5) * (0.014 * canvasGain);
-                    float relief = clamp((-dxL * 0.48 - dyL * 0.58) * (0.16 * canvasGain) + bristle + linen, -0.075, 0.095);
-                    vec3 oilCol = clamp(mix(vec3(sLum), kuw, 1.38) * vec3(1.03, 1.01, 0.96) + vec3(relief), 0.0, 1.0);
+                    float canvasGain = 0.42 + uStyleParams.z * 1.15;
+                    float bristle = sin((sUv.x * 260.0 + sUv.y * 220.0) + sin((sUv.x - sUv.y) * 58.0) * 1.9) * (0.018 * canvasGain);
+                    float linen = (sin(sUv.x * 340.0) * 0.5 + sin(sUv.y * 340.0) * 0.5) * (0.015 * canvasGain);
+                    float relief = clamp((-dxL * 0.54 - dyL * 0.62) * (0.20 * canvasGain) + bristle + linen, -0.085, 0.11);
+                    float crispEdge = smoothstep(0.14, 0.42, edge) * 0.18;
+                    vec3 oilCol = clamp(mix(vec3(sLum), kuw, 1.44) * vec3(1.03, 1.01, 0.96) * (1.0 - crispEdge) + vec3(relief), 0.0, 1.0);
                     float bleach = smoothstep(0.75, 0.96, sLum) * 0.68;
                     float wetPool = smoothstep(0.16, 0.44, edge);
-                    vec3 wBase = clamp(mix(vec3(sLum), kuw, 1.50) * 1.06 + vec3(0.038), 0.0, 1.0) * (1.0 - wetPool * 0.26);
+                    vec3 wBase = clamp(mix(vec3(sLum), kuw, 1.52) * 1.06 + vec3(0.038), 0.0, 1.0) * (1.0 - wetPool * 0.28);
                     vec3 waterCol = clamp(mix(wBase, vec3(0.985, 0.974, 0.942), bleach) + vec3((paperHash(sUv * 320.0) - 0.5) * 0.04 * canvasGain), 0.0, 1.0);
                     color = mix(oilCol, waterCol, clamp(uStyleParams.w, 0.0, 1.0));
                 } else if (uEffectMode == 9) {
