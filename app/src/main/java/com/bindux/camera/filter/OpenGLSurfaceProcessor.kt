@@ -2367,7 +2367,7 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
             }
         """
 
-        private const val FRAGMENT_SHADER = """
+        private const val FRAGMENT_SHADER_PART1 = """
             #extension GL_OES_EGL_image_external : require
             precision mediump float;
             varying vec2 vTexCoord;
@@ -2649,7 +2649,9 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
                 }
                 return outC;
             }
+        """
 
+        private const val FRAGMENT_SHADER_PART2 = """
             void main() {
                 vec2 uv = clamp(vTexCoord, 0.0, 1.0);
                 // Upright screen-space UV (sUv.y = 0 at TOP, 1 at BOTTOM) so rain/snow fall vertically & bokeh/sunbeams align upright
@@ -2888,6 +2890,9 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
                         sin(3.1415926 * pow(clamp(smoothed.b, 0.0, 1.0), 0.92)) * 0.97 + 0.04
                     );
                     color = mix(irCol, solCol, clamp(uStyleParams.w, 0.0, 1.0));
+        """
+
+        private const val FRAGMENT_SHADER_PART3 = """
                 } else if (uEffectMode == 21) {
                     // VHS 90S: True R/B Horizontal Chroma Bleed + Crisp Scanlines + Rolling White Tracking Bars & Tape Snow (baked into Video!)
                     float bleed = 0.004 + uStyleParams.y * 0.018;
@@ -3291,6 +3296,19 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
                 gl_FragColor = vec4(clamp(color, 0.0, 1.0), 1.0);
             }
         """
+
+        // Joined at runtime via StringBuilder to stay well under JVM's 65,535-byte UTF-8 constant-pool limit
+        private val FRAGMENT_SHADER: String by lazy {
+            buildString(72000) {
+                append(FRAGMENT_SHADER_PART1)
+                append('
+')
+                append(FRAGMENT_SHADER_PART2)
+                append('
+')
+                append(FRAGMENT_SHADER_PART3)
+            }
+        }
 
         private const val OVERLAY_VERTEX_SHADER = """
             attribute vec2 aPosition;
