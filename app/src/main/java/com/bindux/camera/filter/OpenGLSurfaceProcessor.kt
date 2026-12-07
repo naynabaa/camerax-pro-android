@@ -3300,12 +3300,8 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
         // Joined at runtime via StringBuilder to stay well under JVM's 65,535-byte UTF-8 constant-pool limit
         private val FRAGMENT_SHADER: String by lazy {
             buildString(72000) {
-                append(FRAGMENT_SHADER_PART1)
-                append('
-')
-                append(FRAGMENT_SHADER_PART2)
-                append('
-')
+                appendLine(FRAGMENT_SHADER_PART1)
+                appendLine(FRAGMENT_SHADER_PART2)
                 append(FRAGMENT_SHADER_PART3)
             }
         }
