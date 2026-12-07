@@ -2643,39 +2643,7 @@ class ProOverlayView @JvmOverloads constructor(
                 needsAnim = true
             }
             "vintage_super8" -> {
-                // Classic 8mm film gate, left sprocket perforations, jitter & warm edge light leak
-                val flicker = (0.72 + 0.28 * Math.sin(timeSec * 9.5)).toFloat()
-                filterSecondaryPaint.shader = RadialGradient(
-                    w * 0.92f, h * 0.16f, w * 0.48f,
-                    intArrayOf(
-                        Color.argb((115 * flicker).toInt(), 251, 146, 60),
-                        Color.argb((55 * flicker).toInt(), 239, 68, 68),
-                        Color.TRANSPARENT
-                    ),
-                    floatArrayOf(0f, 0.5f, 1f),
-                    Shader.TileMode.CLAMP
-                )
-                canvas.drawRect(0f, 0f, w, h, filterSecondaryPaint)
-                filterSecondaryPaint.shader = null
-
-                val gatePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#DF060608") }
-                val railW = dpToPx(22f)
-                canvas.drawRect(0f, 0f, railW, h, gatePaint)
-                canvas.drawRect(w - dpToPx(8f), 0f, w, h, gatePaint)
-
-                val sprocketPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#CCF5F0E1") }
-                val spacing = dpToPx(54f)
-                val scroll = ((timeSec * 36.0) % spacing).toFloat() + (Math.sin(timeSec * 27.0) * dpToPx(2f)).toFloat()
-                var sy = -spacing
-                while (sy < h + spacing) {
-                    val yPos = sy + scroll
-                    canvas.drawRoundRect(
-                        RectF(dpToPx(5f), yPos, railW - dpToPx(5f), yPos + dpToPx(16f)),
-                        dpToPx(2f), dpToPx(2f), sprocketPaint
-                    )
-                    sy += spacing
-                }
-                needsAnim = true
+                // Rendered cleanly in GPU GLSL (8mm sprocket strip, dust, Kodachrome grade) so preview matches Photo & Video 1:1
             }
             "oil_canvas", "charcoal_sketch", "watercolor_wash", "ink_and_line",
             "pastel_chalk", "halftone_print", "woodcut_engraving", "lithograph",
@@ -2781,72 +2749,18 @@ class ProOverlayView @JvmOverloads constructor(
                 needsAnim = true
             }
             "vhs_tape" -> {
-                // VHS Tape (1990s): rolling magnetic tape tracking noise bar, RGB bleed hints & PLAY OSD
-                val scanPaint = Paint().apply { color = Color.parseColor("#14FFFFFF") }
-                val step = dpToPx(5f).toInt().coerceAtLeast(5)
-                for (y in 0 until h.toInt() step step) {
-                    canvas.drawRect(0f, y.toFloat(), w, y + 1.5f, scanPaint)
-                }
-
-                val trackY = (((timeSec * 0.28) % 1.0).toFloat()) * h
-                val trackH = dpToPx(24f)
-                filterSecondaryPaint.shader = LinearGradient(
-                    0f, trackY, 0f, trackY + trackH,
-                    intArrayOf(Color.TRANSPARENT, Color.parseColor("#55E2E8F0"), Color.TRANSPARENT),
-                    null, Shader.TileMode.CLAMP
-                )
-                canvas.drawRect(0f, trackY, w, trackY + trackH, filterSecondaryPaint)
-                filterSecondaryPaint.shader = null
-
-                val snowPaint = Paint().apply { color = Color.parseColor("#99FFFFFF") }
-                val rng = java.util.Random(System.currentTimeMillis() / 55)
-                for (i in 0..24) {
-                    val sx = rng.nextFloat() * w
-                    val sy = trackY + rng.nextFloat() * trackH
-                    canvas.drawRect(sx, sy, sx + dpToPx(8f + (i % 4) * 5f), sy + dpToPx(1.5f), snowPaint)
-                }
-
-                canvas.drawRect(0f, h - dpToPx(8f), w, h - dpToPx(4f), snowPaint)
-                filterGradingPaint.color = Color.parseColor("#22EF4444")
-                canvas.drawRect(0f, 0f, dpToPx(6f), h, filterGradingPaint)
-                filterGradingPaint.color = Color.parseColor("#2206B6D4")
-                canvas.drawRect(w - dpToPx(6f), 0f, w, h, filterGradingPaint)
-
+                // Scanlines, RGB chroma bleed, and tracking snow bars are rendered directly in GPU GLSL for 1:1 Photo/Video parity
                 val vhsPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.parseColor("#E6F8FAFC")
-                    textSize = dpToPx(13f)
+                    color = Color.parseColor("#D9F8FAFC")
+                    textSize = dpToPx(12f)
                     typeface = Typeface.MONOSPACE
                     isFakeBoldText = true
                     setShadowLayer(dpToPx(2f), 0f, 0f, Color.BLACK)
                 }
                 canvas.drawText("PLAY ▶   SP", dpToPx(20f), dpToPx(86f), vhsPaint)
-                needsAnim = true
             }
             "crt_monitor" -> {
-                // CRT Monitor: crisp TV phosphor scanlines + curved cathode glow bezel
-                val scanPaint = Paint().apply { color = Color.parseColor("#4D020612") }
-                val step = dpToPx(3.5f).toInt().coerceAtLeast(3)
-                for (y in 0 until h.toInt() step step) {
-                    canvas.drawRect(0f, y.toFloat(), w, y + dpToPx(1.4f), scanPaint)
-                }
-                filterSecondaryPaint.shader = RadialGradient(
-                    w * 0.5f, h * 0.5f, Math.max(w, h) * 0.72f,
-                    intArrayOf(
-                        Color.parseColor("#1EB8E6FD"),
-                        Color.TRANSPARENT,
-                        Color.parseColor("#88020617")
-                    ),
-                    floatArrayOf(0f, 0.62f, 1f),
-                    Shader.TileMode.CLAMP
-                )
-                canvas.drawRect(0f, 0f, w, h, filterSecondaryPaint)
-                filterSecondaryPaint.shader = null
-                val tubeBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    style = Paint.Style.STROKE
-                    strokeWidth = dpToPx(4f)
-                    color = Color.parseColor("#5594A3B8")
-                }
-                canvas.drawRoundRect(RectF(dpToPx(4f), dpToPx(4f), w - dpToPx(4f), h - dpToPx(4f)), dpToPx(26f), dpToPx(26f), tubeBorder)
+                // CRT scanlines, RGB phosphor aperture grille, curvature & tube bezel are rendered directly in GPU GLSL
             }
             "stop_motion" -> {
                 // Stop-Motion Frame: discrete stepped 8fps animation cadence indicator

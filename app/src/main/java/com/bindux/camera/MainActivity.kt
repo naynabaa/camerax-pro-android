@@ -8020,10 +8020,15 @@ class MainActivity : AppCompatActivity() {
      * should be baked into the recorded MP4 video.
      */
     private fun hasAnyActiveVideoGpuEffect(): Boolean {
-        val hasLabEdits = currentFilterName != "normal" ||
+        val hasBaseFilter = currentFilterName != "normal" && currentFilterName != "none"
+        val hasLabEdits = hasBaseFilter ||
+            (hasBaseFilter && labFilterIntensity != 100) ||
             labBrightness != 0 || labContrast != 0 || labSaturation != 100 ||
             labTemperature != 0 || labTint != 0 || labHighlights != 0 || labShadows != 0 ||
-            labSharpness != 0 || labFade != 0 || labVignette != 0 || labGrain != 0
+            labSharpness != 0 || labFade != 0 || labVignette != 0 || labGrain != 0 ||
+            viewBinding.proOverlayView.liveBrightnessPercent != 0 ||
+            viewBinding.proOverlayView.liveContrastPercent != 0 ||
+            viewBinding.proOverlayView.liveSaturationPercent != 0
         val hasEffects = activeStyleEffectId != "none" ||
             activeAtmosEffectId != "none" ||
             activeBeautyEffectId != "none" ||
@@ -8034,6 +8039,7 @@ class MainActivity : AppCompatActivity() {
             viewBinding.proOverlayView.enableDateStamp ||
             viewBinding.proOverlayView.showWatermark ||
             parseDeSqueezeFactor(currentDeSqueeze) > 1.01f ||
+            cameraMode == CameraMode.NIGHT ||
             (cameraMode == CameraMode.AR_LENS && activeArFamily != "off")
         return hasEffects || hasLabEdits || hasExtras
     }
@@ -8062,7 +8068,7 @@ class MainActivity : AppCompatActivity() {
 
         // Start a new recording session
         val isSlowMoRecording = (cameraMode == CameraMode.SLOW_MO || activeStyleEffectId == "slow_motion_120_240")
-        val needsPostBakeGpuFx = !isVideoCameraEffectActive && hasAnyActiveVideoGpuEffect()
+        val hasActiveVideoFx = hasAnyActiveVideoGpuEffect()
         val name = (if (isSlowMoRecording) "SLOWMO_" else "") +
             SimpleDateFormat(FILENAME_FORMAT, Locale.US).format(System.currentTimeMillis())
 
@@ -8071,7 +8077,11 @@ class MainActivity : AppCompatActivity() {
         } else {
             null
         }
-        val fxRawTempFile: File? = if (!isSlowMoRecording && needsPostBakeGpuFx) {
+        // Whenever ANY filter/effect/overlay is active, stage to private cache first so at Finalize we can
+        // verify whether live CameraEffect ACTUALLY rendered frames to VIDEO_CAPTURE:
+        // - If live GPU frames >= 2 -> publish instantly (<50ms, zero re-encode)!
+        // - If OEM HAL rejected/bypassed live VIDEO_CAPTURE GPU -> automatically bake exact GPU FX via hardware transcoder!
+        val fxRawTempFile: File? = if (!isSlowMoRecording && hasActiveVideoFx) {
             File(cacheDir, "raw_fx_${System.currentTimeMillis()}.mp4")
         } else {
             null
@@ -8082,7 +8092,6 @@ class MainActivity : AppCompatActivity() {
             val fileOutputOptions = FileOutputOptions.Builder(slowMoTempFile).build()
             videoCapture.output.prepareRecording(this, fileOutputOptions)
         } else if (fxRawTempFile != null) {
-            // OEM HAL rejected real-time VideoCapture CameraEffect: record raw video+audio to cache, then bake exact GPU FX via hardware OpenGL ES transcoder on stop!
             val fileOutputOptions = FileOutputOptions.Builder(fxRawTempFile).build()
             videoCapture.output
                 .prepareRecording(this, fileOutputOptions)
@@ -8216,7 +8225,9 @@ class MainActivity : AppCompatActivity() {
                         arStopOnShutterUp = false
                         viewBinding.tvArRecLockBadge.visibility = View.GONE
                         viewBinding.tvArRecLockBadge.translationY = 0f
-                        if (fxRawTempFile == null && !(isSlowMoRecording && needsPostBakeGpuFx)) {
+                        val liveGpuVideoFrames = openGLProcessor?.getVideoCaptureFramesRendered() ?: 0
+                        val needsPostBakeNow = hasActiveVideoFx && (!isVideoCameraEffectActive || liveGpuVideoFrames < 2)
+                        if (fxRawTempFile == null && !(isSlowMoRecording && needsPostBakeNow)) {
                             openGLProcessor?.updateOverlayBitmap(null)
                         }
                         openGLProcessor?.resetVideoRecordingTiming()
@@ -8263,12 +8274,12 @@ class MainActivity : AppCompatActivity() {
                             if (isSlowMoRecording && slowMoTempFile != null && slowMoTempFile.exists()) {
                                 isBakingVideoFx = true
                                 openGalleryAfterBake = false
-                                showHudNotice(if (needsPostBakeGpuFx) "Baking FX & Slow-Mo..." else "Processing Slow-Mo...")
+                                showHudNotice(if (needsPostBakeNow) "Baking FX & Slow-Mo..." else "Processing Slow-Mo...")
                                 cameraExecutor.execute {
                                     try {
                                         var slowSource = slowMoTempFile
                                         var bakedSlowFile: File? = null
-                                        if (needsPostBakeGpuFx) {
+                                        if (needsPostBakeNow) {
                                             val candidate = File(cacheDir, "fx_slow_${System.currentTimeMillis()}.mp4")
                                             val bakedOk = openGLProcessor?.transcodeVideoWithActiveEffects(slowMoTempFile, candidate) == true
                                             openGLProcessor?.updateOverlayBitmap(null)
@@ -8302,10 +8313,16 @@ class MainActivity : AppCompatActivity() {
                             } else if (fxRawTempFile != null && fxRawTempFile.exists()) {
                                 isBakingVideoFx = true
                                 openGalleryAfterBake = false
-                                showHudNotice("Baking FX to Video...")
+                                if (needsPostBakeNow) {
+                                    showHudNotice("Baking FX to Video...")
+                                }
                                 cameraExecutor.execute {
                                     try {
-                                        val savedResult = bakeVideoFxToMediaStore(fxRawTempFile, name)
+                                        val savedResult = if (needsPostBakeNow) {
+                                            bakeVideoFxToMediaStore(fxRawTempFile, name)
+                                        } else {
+                                            publishVideoFileToMediaStore(fxRawTempFile, name)?.let { Pair(it, true) }
+                                        }
                                         openGLProcessor?.updateOverlayBitmap(null)
                                         if (savedResult != null) {
                                             val (savedUri, bakedFxApplied) = savedResult
@@ -8342,6 +8359,41 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             }
+    }
+
+    /**
+     * Instant zero-reencode MediaStore publisher when live CameraEffect already baked GPU FX at 60fps.
+     */
+    private fun publishVideoFileToMediaStore(sourceFile: File, displayName: String): Uri? {
+        return try {
+            val cv = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+                put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/CameraX-Video")
+                    put(MediaStore.Video.Media.IS_PENDING, 1)
+                }
+            }
+            val uri = contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, cv)
+            if (uri != null) {
+                sourceFile.inputStream().use { input ->
+                    contentResolver.openOutputStream(uri)?.use { output ->
+                        input.copyTo(output)
+                        output.flush()
+                    }
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val doneCv = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
+                    contentResolver.update(uri, doneCv, null, null)
+                }
+            }
+            uri
+        } catch (t: Throwable) {
+            Log.e(TAG, "Video publish failed", t)
+            null
+        } finally {
+            try { sourceFile.delete() } catch (_: Throwable) {}
+        }
     }
 
     /**
@@ -8629,7 +8681,13 @@ class MainActivity : AppCompatActivity() {
             val previewSnap = try { viewBinding.viewFinder.bitmap } catch (_: Throwable) { null }
             if (previewSnap != null) {
                 cameraExecutor.execute {
-                    val finalBmp = renderCreativeLookOntoBitmap(previewSnap, null, skipNightLut = false, alreadyMirroredFront = true)
+                    val finalBmp = renderCreativeLookOntoBitmap(
+                        orientedBmp = previewSnap,
+                        pipBitmapSnapshot = null,
+                        skipNightLut = false,
+                        alreadyMirroredFront = true,
+                        skipGpuFilterAndEffects = isPreviewCameraEffectActive
+                    )
                     val cv = ContentValues().apply {
                         put(MediaStore.MediaColumns.DISPLAY_NAME, name)
                         put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
@@ -9321,12 +9379,15 @@ class MainActivity : AppCompatActivity() {
         orientedBmp: Bitmap,
         pipBitmapSnapshot: Bitmap? = null,
         skipNightLut: Boolean = false,
-        alreadyMirroredFront: Boolean = false
+        alreadyMirroredFront: Boolean = false,
+        skipGpuFilterAndEffects: Boolean = false
     ): Bitmap {
             var finalBmp = Bitmap.createBitmap(orientedBmp.width, orientedBmp.height, Bitmap.Config.ARGB_8888)
             var gpuBakedGrain = false
             var gpuBakedVignette = false
             var gpuBakedFlare = false
+            var gpuBakedBeauty = false
+            var gpuBakedInstantLeak = false
             run {
                 val baseCanvas = Canvas(finalBmp)
                 val basePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
@@ -9342,9 +9403,14 @@ class MainActivity : AppCompatActivity() {
                 }
                 if (!orientedBmp.isRecycled) orientedBmp.recycle()
 
-                val needsFilmGrade = !isComicFilterPreset(currentFilterName) && (
-                    currentFilterName != "normal" ||
+                val effBriPct = if (labBrightness != 0) labBrightness else viewBinding.proOverlayView.liveBrightnessPercent
+                val effConPct = if (labContrast != 0) labContrast else viewBinding.proOverlayView.liveContrastPercent
+                val effSatVal = if (labSaturation != 100) labSaturation else (100 + viewBinding.proOverlayView.liveSaturationPercent).coerceIn(0, 200)
+                val hasAnyColorAdjust = effBriPct != 0 || effConPct != 0 || effSatVal != 100
+                val needsFilmGrade = !skipGpuFilterAndEffects && !isComicFilterPreset(currentFilterName) && (
+                    (currentFilterName != "normal" && currentFilterName != "none") ||
                     hasNonNeutralFilterLab() ||
+                    hasAnyColorAdjust ||
                     viewBinding.proOverlayView.enableFilmGrain ||
                     viewBinding.proOverlayView.enableVignette ||
                     viewBinding.proOverlayView.enableCineFlare
@@ -9352,7 +9418,7 @@ class MainActivity : AppCompatActivity() {
                 if (needsFilmGrade) {
                     val wantGrain = viewBinding.proOverlayView.enableFilmGrain || currentFilterName == "ilford_grain" || labGrain > 0
                     val wantVig = viewBinding.proOverlayView.enableVignette || labVignette > 0
-                    val wantFlare = viewBinding.proOverlayView.enableCineFlare && currentShootingEffect != "anamorphic_flare"
+                    val wantFlare = viewBinding.proOverlayView.enableCineFlare && currentShootingEffect != "anamorphic_flare" && activeAtmosEffectId != "anamorphic_flare"
                     val gpuGraded = try {
                         getOrInitProGpuRenderer().renderFilmicGrade(
                             sourceBitmap = finalBmp,
@@ -9360,9 +9426,9 @@ class MainActivity : AppCompatActivity() {
                                 filterId = currentFilterName,
                                 colorMatrix20 = buildActiveColorMatrix(includeEffectColorLook = false, includeLiveSliders = false).array,
                                 filterIntensity = labFilterIntensity,
-                                brightnessPercent = labBrightness,
-                                contrastPercent = labContrast,
-                                saturationValue = labSaturation,
+                                brightnessPercent = effBriPct,
+                                contrastPercent = effConPct,
+                                saturationValue = effSatVal,
                                 temperature = labTemperature,
                                 tint = labTint,
                                 highlights = labHighlights,
@@ -9371,7 +9437,7 @@ class MainActivity : AppCompatActivity() {
                                 fade = labFade,
                                 vignette = labVignette,
                                 grain = labGrain,
-                                clarityAmount = if (currentFilterName != "normal") 0.14f else 0.0f,
+                                clarityAmount = if (currentFilterName != "normal" && currentFilterName != "none") 0.14f else 0.0f,
                                 grainAmount = if (viewBinding.proOverlayView.enableFilmGrain || currentFilterName == "ilford_grain") 0.14f else 0f,
                                 vignetteAmount = if (viewBinding.proOverlayView.enableVignette) 0.55f else 0f,
                                 anamorphicFlareAmount = if (wantFlare) 0.72f else 0f
@@ -9403,7 +9469,7 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 // If Comic Book base filter preset is selected, apply Pro GPU Coherent FDoG Studio Toon engine
-                if (isComicFilterPreset(currentFilterName)) {
+                if (!skipGpuFilterAndEffects && isComicFilterPreset(currentFilterName)) {
                     val proComic = try {
                         getOrInitProGpuRenderer().renderCreativeEffect(
                             sourceBitmap = finalBmp,
@@ -9432,7 +9498,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             // Bake Macro Focus 1.28x or Action Stabilization / Dolly Zoom crop before drawing overlays
-            if (currentShootingEffect == "macro_focus" || currentShootingEffect == "action_stabilization" || currentShootingEffect == "dolly_zoom") {
+            if (!skipGpuFilterAndEffects && (currentShootingEffect == "macro_focus" || currentShootingEffect == "action_stabilization" || currentShootingEffect == "dolly_zoom")) {
                 val factor = if (currentShootingEffect == "macro_focus") 0.76f else 0.86f
                 val cropW = (finalBmp.width * factor).toInt().coerceAtLeast(16)
                 val cropH = (finalBmp.height * factor).toInt().coerceAtLeast(16)
@@ -9478,8 +9544,8 @@ class MainActivity : AppCompatActivity() {
             val scale = Math.min(scaleX, scaleY)
             val effInt = activeEffectIntensity.coerceIn(0f, 1f)
 
-            // Bake Optical, Shutter & Motion Shooting Effects into saved JPEG (real highlight-reactive & intensity-scaled)
-            when (currentShootingEffect) {
+            // Bake Optical, Shutter & Motion Shooting Effects into saved JPEG (real 4-dial GPU & highlight-reactive)
+            if (!skipGpuFilterAndEffects) when (currentShootingEffect) {
                 "night_sight" -> {
                     val nightCm = ColorMatrix().apply { setSaturation(1.0f + 0.12f * effInt) }
                     val copy = finalBmp.copy(Bitmap.Config.ARGB_8888, false)
@@ -9488,41 +9554,75 @@ class MainActivity : AppCompatActivity() {
                     copy.recycle()
                 }
                 "double_exposure" -> {
+                    val styleNorm = EffectStudioEngine.normalizeParams("double_exposure", getEffectParamsArray("double_exposure"))
+                    val mixAmt = styleNorm[0].coerceIn(0f, 1f)
+                    val shiftAmt = styleNorm[1].coerceIn(0f, 1f)
+                    val angleDeg = (styleNorm[2] - 0.5f) * 28f
                     val ghost = finalBmp.copy(Bitmap.Config.ARGB_8888, false)
                     val m = Matrix().apply {
                         postTranslate(-fw * 0.5f, -fh * 0.5f)
-                        val sc = 1.04f + 0.10f * effInt
+                        val sc = 1.03f + 0.12f * shiftAmt * mixAmt
                         postScale(sc, sc)
-                        postRotate(3.4f * effInt)
-                        postTranslate(fw * (0.5f + 0.045f * effInt), fh * (0.5f - 0.025f * effInt))
+                        postRotate(angleDeg)
+                        postTranslate(fw * (0.5f + 0.065f * shiftAmt * mixAmt), fh * (0.5f - 0.035f * shiftAmt * mixAmt))
                     }
-                    val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { alpha = (115f * effInt).roundToInt().coerceIn(0, 160) }
+                    val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        alpha = (135f * mixAmt).roundToInt().coerceIn(0, 175)
+                        if (styleNorm[3] > 0.55f) xfermode = PorterDuffXfermode(PorterDuff.Mode.SCREEN)
+                    }
                     canvas.drawBitmap(ghost, m, p)
                     ghost.recycle()
                 }
                 "motion_blur" -> {
+                    val styleNorm = EffectStudioEngine.normalizeParams("motion_blur", getEffectParamsArray("motion_blur"))
+                    val customAngle = Math.abs(styleNorm[2] - 0.5f) > 0.03f
+                    val effectiveMetrics = if (customAngle) {
+                        val rad = Math.toRadians(((styleNorm[2] - 0.5f) * 180f).toDouble())
+                        latestMotionMetrics.copy(
+                            dirX = Math.cos(rad).toFloat(),
+                            dirY = Math.sin(rad).toFloat(),
+                            magnitude = Math.max(latestMotionMetrics.magnitude, 0.35f + styleNorm[1] * 0.65f)
+                        )
+                    } else {
+                        latestMotionMetrics.copy(
+                            magnitude = Math.max(latestMotionMetrics.magnitude, 0.30f + styleNorm[1] * 0.65f)
+                        )
+                    }
                     val blurredBmp = motionBlurProcessor.applyDirectionalMotionBlur(
                         src = finalBmp,
-                        metrics = latestMotionMetrics,
-                        intensity = effInt,
+                        metrics = effectiveMetrics,
+                        intensity = styleNorm[0].coerceIn(0f, 1f),
                         forLivePreview = false
                     )
                     canvas.drawBitmap(blurredBmp, 0f, 0f, null)
                     if (blurredBmp != finalBmp && !blurredBmp.isRecycled) blurredBmp.recycle()
                 }
                 "long_exposure" -> {
-                    // Real multi-tap directional streak accumulation (no fake hardcoded orange bar)
+                    val styleNorm = EffectStudioEngine.normalizeParams("long_exposure", getEffectParamsArray("long_exposure"))
+                    val trailInt = styleNorm[0].coerceIn(0f, 1f)
+                    val hiThresh = (232f - styleNorm[1] * 65f).roundToInt().coerceIn(155, 235)
+                    val silkAmt = styleNorm[2].coerceIn(0f, 1f)
+                    val glowAmt = styleNorm[3].coerceIn(0f, 1f)
                     val streakSrc = finalBmp.copy(Bitmap.Config.ARGB_8888, false)
                     val dirX = if (Math.abs(latestMotionMetrics.dirX) + Math.abs(latestMotionMetrics.dirY) > 0.1f) latestMotionMetrics.dirX else 1.0f
                     val dirY = if (Math.abs(latestMotionMetrics.dirX) + Math.abs(latestMotionMetrics.dirY) > 0.1f) latestMotionMetrics.dirY else 0.0f
-                    val maxShift = Math.min(fw, fh) * (0.024f * effInt)
-                    val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { alpha = (34f * effInt).roundToInt().coerceIn(8, 52) }
+                    val maxShift = Math.min(fw, fh) * (0.014f + 0.024f * silkAmt) * trailInt
+                    val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { alpha = (34f * trailInt).roundToInt().coerceIn(8, 56) }
                     for (tap in -3..3) {
                         if (tap == 0) continue
                         val frac = tap / 3f
                         canvas.drawBitmap(streakSrc, dirX * maxShift * frac, dirY * maxShift * frac, p)
                     }
                     streakSrc.recycle()
+                    if (glowAmt > 0.08f) {
+                        val hiBmp = extractHighlightBitmap(finalBmp, lumaThreshold = hiThresh, tintR = 1.15f, tintG = 1.04f, tintB = 0.92f)
+                        val sp = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                            xfermode = PorterDuffXfermode(PorterDuff.Mode.SCREEN)
+                            alpha = (145f * trailInt * glowAmt).roundToInt().coerceIn(0, 195)
+                        }
+                        canvas.drawBitmap(hiBmp, null, RectF(0f, 0f, fw, fh), sp)
+                        hiBmp.recycle()
+                    }
                 }
                 "light_painting" -> {
                     // Real highlight-extracted light trail accumulation along motion flow (only real lights paint trails)
@@ -9560,14 +9660,16 @@ class MainActivity : AppCompatActivity() {
                     }
                     starSrc.recycle()
                 }
-                "portrait_bokeh", "video_bokeh", "tilt_shift" -> {
-                    val freshMask = if (currentShootingEffect != "tilt_shift") snapshotRecentSubjectMask() else null
+                "portrait_bokeh", "video_bokeh", "tilt_shift", "macro_focus" -> {
+                    val styleNorm = EffectStudioEngine.normalizeParams(currentShootingEffect, getEffectParamsArray(currentShootingEffect))
+                    val freshMask = if (currentShootingEffect == "portrait_bokeh" || currentShootingEffect == "video_bokeh") snapshotRecentSubjectMask() else null
                     val proBokeh = try {
                         getOrInitProGpuRenderer().renderCreativeEffect(
                             sourceBitmap = finalBmp,
                             effectId = currentShootingEffect,
-                            intensity = effInt,
-                            subjectMaskBitmap = freshMask
+                            intensity = styleNorm[0],
+                            subjectMaskBitmap = freshMask,
+                            styleParams = styleNorm
                         )
                     } catch (_: Throwable) {
                         null
@@ -9592,7 +9694,7 @@ class MainActivity : AppCompatActivity() {
 
                         val maskPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                             xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
-                            shader = if (currentShootingEffect == "portrait_bokeh" || currentShootingEffect == "video_bokeh") {
+                            shader = if (currentShootingEffect == "portrait_bokeh" || currentShootingEffect == "video_bokeh" || currentShootingEffect == "macro_focus") {
                                 val r = Math.max(fw, fh) * 0.58f
                                 RadialGradient(
                                     fw * 0.5f, fh * 0.45f, r,
@@ -9633,13 +9735,15 @@ class MainActivity : AppCompatActivity() {
                     canvas.drawBitmap(planetBmp, null, dstRect, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
                     if (!planetBmp.isRecycled) planetBmp.recycle()
                 }
-                "soft_halation", "anamorphic_flare", "film_grain", "vignette",
+                "soft_halation", "anamorphic_flare", "film_grain", "vignette", "instant_leak",
                 "vintage_super8", "super8_film", "film_16mm", "vhs_tape", "crt_monitor" -> {
+                    val styleNorm = EffectStudioEngine.normalizeParams(currentShootingEffect, getEffectParamsArray(currentShootingEffect))
                     val proOpt = try {
                         getOrInitProGpuRenderer().renderCreativeEffect(
                             sourceBitmap = finalBmp,
                             effectId = currentShootingEffect,
-                            intensity = effInt
+                            intensity = styleNorm[0],
+                            styleParams = styleNorm
                         )
                     } catch (_: Throwable) {
                         null
@@ -9648,6 +9752,7 @@ class MainActivity : AppCompatActivity() {
                         canvas.drawBitmap(proOpt, null, RectF(0f, 0f, fw, fh), Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
                         if (proOpt != finalBmp && !proOpt.isRecycled) proOpt.recycle()
                         if (currentShootingEffect == "anamorphic_flare") gpuBakedFlare = true
+                        if (currentShootingEffect == "instant_leak") gpuBakedInstantLeak = true
                         if (currentShootingEffect in setOf("film_grain", "vintage_super8", "super8_film", "film_16mm")) gpuBakedGrain = true
                         if (currentShootingEffect in setOf("vignette", "film_16mm", "crt_monitor")) gpuBakedVignette = true
                     } else if (currentShootingEffect == "soft_halation") {
@@ -9669,7 +9774,7 @@ class MainActivity : AppCompatActivity() {
                         getOrInitProGpuRenderer().renderCreativeEffect(
                             sourceBitmap = finalBmp,
                             effectId = currentShootingEffect,
-                            intensity = effInt,
+                            intensity = styleNorm[0],
                             halftoneDensity = comicHalftoneDensity,
                             halftoneDotSize = comicHalftoneDotSize,
                             styleParams = styleNorm
@@ -9694,7 +9799,7 @@ class MainActivity : AppCompatActivity() {
                         getOrInitProGpuRenderer().renderCreativeEffect(
                             sourceBitmap = finalBmp,
                             effectId = currentShootingEffect,
-                            intensity = effInt,
+                            intensity = styleNorm[0],
                             halftoneDensity = comicHalftoneDensity,
                             halftoneDotSize = comicHalftoneDotSize,
                             styleParams = styleNorm
@@ -9720,14 +9825,15 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
-            // Bake Slot 2 GPU Optical Lights (Halation / Anamorphic Flare / Prism / Neon Rim) + Slot 2 Nature & Slot 3 Beauty 1:1 onto full-res JPEG
-            if (activeAtmosEffectId in setOf("soft_halation", "anamorphic_flare", "prism_refraction", "neon_edge")) {
+            // Bake Slot 2 GPU Optical Lights (Halation / Anamorphic Flare / Prism / Neon Rim) with full 4-dial styleParams
+            if (!skipGpuFilterAndEffects && activeAtmosEffectId in setOf("soft_halation", "anamorphic_flare", "prism_refraction", "neon_edge")) {
                 val atmosNorm = EffectStudioEngine.normalizeParams(activeAtmosEffectId, getEffectParamsArray(activeAtmosEffectId))
                 val proAtmos = try {
                     getOrInitProGpuRenderer().renderCreativeEffect(
                         sourceBitmap = finalBmp,
                         effectId = activeAtmosEffectId,
-                        intensity = atmosNorm[0]
+                        intensity = atmosNorm[0],
+                        styleParams = atmosNorm
                     )
                 } catch (_: Throwable) {
                     null
@@ -9738,7 +9844,29 @@ class MainActivity : AppCompatActivity() {
                     if (activeAtmosEffectId == "anamorphic_flare") gpuBakedFlare = true
                 }
             }
-            if (hasAnyStackedEffect()) {
+
+            // Bake Slot 3 Studio Beauty via Pro GPU Skin-Masked Bilateral / Softbox / Makeup / Dewy Radiance
+            if (!skipGpuFilterAndEffects && activeBeautyEffectId in setOf("beauty_skin_soft", "beauty_face_light", "beauty_makeup", "beauty_glow")) {
+                val beautyNorm = EffectStudioEngine.normalizeParams(activeBeautyEffectId, getEffectParamsArray(activeBeautyEffectId))
+                val proBeauty = try {
+                    getOrInitProGpuRenderer().renderCreativeEffect(
+                        sourceBitmap = finalBmp,
+                        effectId = activeBeautyEffectId,
+                        intensity = beautyNorm[0],
+                        styleParams = beautyNorm
+                    )
+                } catch (_: Throwable) {
+                    null
+                }
+                if (proBeauty != null) {
+                    canvas.drawBitmap(proBeauty, null, RectF(0f, 0f, fw, fh), Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+                    if (proBeauty != finalBmp && !proBeauty.isRecycled) proBeauty.recycle()
+                    gpuBakedBeauty = true
+                }
+            }
+
+            // Bake Slot 2 Nature / Glitch (and Canvas fallbacks for Beauty / Instant Leak if EGL unavailable)
+            if (!skipGpuFilterAndEffects && hasAnyStackedEffect()) {
                 val styleNorm = EffectStudioEngine.normalizeParams(activeStyleEffectId, getEffectParamsArray(activeStyleEffectId))
                 val atmosNorm = EffectStudioEngine.normalizeParams(activeAtmosEffectId, getEffectParamsArray(activeAtmosEffectId))
                 val beautyNorm = EffectStudioEngine.normalizeParams(activeBeautyEffectId, getEffectParamsArray(activeBeautyEffectId))
@@ -9749,18 +9877,20 @@ class MainActivity : AppCompatActivity() {
                     atmosId = activeAtmosEffectId,
                     atmosNorm = atmosNorm,
                     beautyId = activeBeautyEffectId,
-                    beautyNorm = beautyNorm
+                    beautyNorm = beautyNorm,
+                    skipBeauty = gpuBakedBeauty,
+                    skipInstantLeak = gpuBakedInstantLeak
                 )
             }
 
             // Bake Highlight-Reactive Anamorphic Flare streaks if not already rendered by Pro GPU pass
-            if (!gpuBakedFlare && (viewBinding.proOverlayView.enableCineFlare || currentShootingEffect == "anamorphic_flare")) {
+            if (!skipGpuFilterAndEffects && !gpuBakedFlare && (viewBinding.proOverlayView.enableCineFlare || currentShootingEffect == "anamorphic_flare")) {
                 val flareStrength = if (currentShootingEffect == "anamorphic_flare") effInt else 0.78f
                 applyHighlightAnamorphicFlare(canvas, finalBmp, flareStrength)
             }
 
             // Bake Film Grain via Pro GPU 35mm Silver-Halide shader if not already rendered (replaces old circle-dot loop)
-            if (!gpuBakedGrain && (viewBinding.proOverlayView.enableFilmGrain || currentShootingEffect == "film_grain" || currentShootingEffect == "vintage_super8" || currentShootingEffect == "film_16mm" || currentFilterName == "ilford_grain")) {
+            if (!skipGpuFilterAndEffects && !gpuBakedGrain && (viewBinding.proOverlayView.enableFilmGrain || currentShootingEffect == "film_grain" || currentShootingEffect == "vintage_super8" || currentShootingEffect == "film_16mm" || currentFilterName == "ilford_grain")) {
                 val proGrain = try {
                     getOrInitProGpuRenderer().renderCreativeEffect(finalBmp, "film_grain", intensity = 0.75f)
                 } catch (_: Throwable) {
@@ -9773,7 +9903,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             // Bake Vignette via Pro GPU Cosine^4 optical falloff if not already rendered
-            if (!gpuBakedVignette && (viewBinding.proOverlayView.enableVignette || currentShootingEffect == "vignette")) {
+            if (!skipGpuFilterAndEffects && !gpuBakedVignette && (viewBinding.proOverlayView.enableVignette || currentShootingEffect == "vignette")) {
                 val proVig = try {
                     getOrInitProGpuRenderer().renderCreativeEffect(finalBmp, "vignette", intensity = 0.75f)
                 } catch (_: Throwable) {

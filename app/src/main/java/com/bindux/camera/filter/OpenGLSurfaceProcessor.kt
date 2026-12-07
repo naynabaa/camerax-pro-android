@@ -33,6 +33,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.util.concurrent.Executor
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * OpenGLSurfaceProcessor: Full EGL14 + OpenGL ES 2.0 CameraX SurfaceProcessor
@@ -43,6 +44,7 @@ import java.util.concurrent.Executor
  */
 class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailableListener {
 
+    private val videoCaptureFramesRendered = AtomicInteger(0)
     private val glThread = HandlerThread("GLSurfaceProcessorThread").apply { start() }
     private val glHandler = Handler(glThread.looper)
     private val glExecutor = Executor { command -> glHandler.post(command) }
@@ -455,7 +457,10 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
     fun resetVideoRecordingTiming() {
         lastTimeLapseFrameMs = 0L
         timeLapsePtsNs = 0L
+        videoCaptureFramesRendered.set(0)
     }
+
+    fun getVideoCaptureFramesRendered(): Int = videoCaptureFramesRendered.get()
 
     fun setCustomFilterParams(enabled: Boolean, brightnessPct: Int, contrastPct: Int, saturationPct: Int, grayscale: Boolean) {
         customFilterEnabled = enabled
@@ -1268,7 +1273,10 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
 
                 val outPtsNs = if (isVideoCaptureTarget && isTimeLapseVideoEffect) encodedVideoPtsNs else timestampNs
                 EGLExt.eglPresentationTimeANDROID(eglDisplay, holder.eglSurface, outPtsNs)
-                EGL14.eglSwapBuffers(eglDisplay, holder.eglSurface)
+                val swapped = EGL14.eglSwapBuffers(eglDisplay, holder.eglSurface)
+                if (swapped && isVideoCaptureTarget) {
+                    videoCaptureFramesRendered.incrementAndGet()
+                }
                 } catch (surfErr: Throwable) {
                     Log.w(TAG, "Surface render error (target=${out.targets}): ${surfErr.message}")
                 }
@@ -1464,8 +1472,15 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
 
             val rawW = videoFormat.getInteger(MediaFormat.KEY_WIDTH)
             val rawH = videoFormat.getInteger(MediaFormat.KEY_HEIGHT)
-            val encW = ((rawW + 15) / 16) * 16
-            val encH = ((rawH + 15) / 16) * 16
+            val encW = (rawW and 1.inv()).coerceAtLeast(16)
+            val encH = (rawH and 1.inv()).coerceAtLeast(16)
+            // Clear KEY_ROTATION on decoder format so Android 10-15 MediaCodec does not double-rotate
+            // decoded SurfaceTexture buffers before MediaMuxer applies setOrientationHint(rotationDeg)
+            try {
+                if (videoFormat.containsKey(MediaFormat.KEY_ROTATION)) {
+                    videoFormat.setInteger(MediaFormat.KEY_ROTATION, 0)
+                }
+            } catch (_: Throwable) {}
             val fps = try {
                 if (videoFormat.containsKey(MediaFormat.KEY_FRAME_RATE)) {
                     videoFormat.getInteger(MediaFormat.KEY_FRAME_RATE).coerceIn(15, 60)
@@ -1641,10 +1656,18 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
             val labVigNorm = ((snapLabVig / 100f) * 0.82f + baseProfile.vignetteBoost * baseIntNorm).coerceIn(0f, 0.92f)
             val labGrainNorm = ((snapLabGrain / 100f) * 0.28f + baseProfile.grainBoost * baseIntNorm).coerceIn(0f, 0.45f)
 
-            val identityMvp = FloatArray(16).apply { Matrix.setIdentityM(this, 0) }
+            val frameMvp = FloatArray(16).apply { Matrix.setIdentityM(this, 0) }
             val localTexMatrix = FloatArray(16)
             val decInfo = MediaCodec.BufferInfo()
             val encInfo = MediaCodec.BufferInfo()
+            val snapMotionX = if (Math.abs(motionBlurDirX) + Math.abs(motionBlurDirY) > 0.05f) motionBlurDirX else 0.85f
+            val snapMotionY = if (Math.abs(motionBlurDirX) + Math.abs(motionBlurDirY) > 0.05f) motionBlurDirY else 0.25f
+            val snapMotionMag = if (motionBlurMagnitude > 0.05f) motionBlurMagnitude else 0.72f
+            val isStopMotion = (snapEffectCode == 37)
+            val isTimeLapseFx = (snapEffectId == "time_lapse" || snapEffectId == "hyperlapse")
+            val timeLapseStepUs = if (snapEffectId == "time_lapse") 400_000L else 166_000L
+            var lastEmittedSrcPtsUs = -1L
+            var compressedOutPtsUs = 0L
 
             var inputDone = false
             var decoderDone = false
@@ -1657,14 +1680,20 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
                     eosSignaledToEncoder = true
                     activeEncoder.signalEndOfInputStream()
                 }
+                var emptyPolls = 0
                 while (true) {
                     val outIdx = activeEncoder.dequeueOutputBuffer(encInfo, if (endOfStream) 10_000L else 0L)
                     if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER) {
                         if (!endOfStream) break
+                        emptyPolls++
+                        if (emptyPolls > 250) {
+                            encoderDone = true
+                            break
+                        }
                     } else if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                         if (!muxerStarted) {
                             muxerVideoTrack = activeMuxer.addTrack(activeEncoder.outputFormat)
-                            if (audioFormat != null) {
+                            if (audioFormat != null && !isTimeLapseFx) {
                                 muxerAudioTrack = try { activeMuxer.addTrack(audioFormat) } catch (_: Throwable) { -1 }
                             }
                             if (rotationDeg == 90 || rotationDeg == 180 || rotationDeg == 270) {
@@ -1674,6 +1703,7 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
                             muxerStarted = true
                         }
                     } else if (outIdx >= 0) {
+                        emptyPolls = 0
                         val encBuf = activeEncoder.getOutputBuffer(outIdx)
                         if (encBuf != null && encInfo.size > 0 && (encInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 && muxerStarted && muxerVideoTrack >= 0) {
                             encBuf.position(encInfo.offset)
@@ -1727,9 +1757,47 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
                             }
                             if (frameAvailable) {
                                 if (firstPtsUs < 0L) firstPtsUs = decInfo.presentationTimeUs
-                                val relTimeSec = ((decInfo.presentationTimeUs - firstPtsUs).coerceAtLeast(0L)) / 1_000_000f
+                                val relPtsUs = (decInfo.presentationTimeUs - firstPtsUs).coerceAtLeast(0L)
+                                val relTimeSec = relPtsUs / 1_000_000f
                                 activeSt.updateTexImage()
                                 activeSt.getTransformMatrix(localTexMatrix)
+
+                                // Honor Time-Lapse / Hyperlapse speed compression and Stop-Motion 7fps cadence
+                                if (isTimeLapseFx) {
+                                    if (lastEmittedSrcPtsUs >= 0L && (relPtsUs - lastEmittedSrcPtsUs) < timeLapseStepUs) {
+                                        drainEncoder(false)
+                                        continue
+                                    }
+                                    lastEmittedSrcPtsUs = relPtsUs
+                                } else if (isStopMotion) {
+                                    if (lastEmittedSrcPtsUs >= 0L && (relPtsUs - lastEmittedSrcPtsUs) < 140_000L) {
+                                        drainEncoder(false)
+                                        continue
+                                    }
+                                    lastEmittedSrcPtsUs = relPtsUs
+                                }
+
+                                val frameEffectZoom = when (snapEffectId) {
+                                    "macro_focus" -> 1.14f + snapStyleParams[0] * 0.18f
+                                    "action_stabilization" -> 1.15f
+                                    "hyperlapse" -> 1.10f
+                                    "dolly_zoom" -> {
+                                        val pace = 1.0 + snapStyleParams[1] * 2.8
+                                        val depth = 0.10f + snapStyleParams[0] * 0.32f
+                                        1.0f + ((Math.sin(relTimeSec * pace) + 1.0) * 0.5).toFloat() * depth
+                                    }
+                                    else -> 1.0f
+                                }
+                                GyroStabilizer.buildMvpMatrix(
+                                    outMatrix = frameMvp,
+                                    surfaceWidth = encW,
+                                    surfaceHeight = encH,
+                                    enabled = frameEffectZoom > 1.001f,
+                                    overscanZoom = frameEffectZoom,
+                                    transXNorm = 0f,
+                                    transYNorm = 0f,
+                                    rollDeg = 0f
+                                )
 
                                 GLES20.glViewport(0, 0, encW, encH)
                                 GLES20.glUseProgram(tProgram)
@@ -1743,7 +1811,7 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
                                 GLES20.glVertexAttribPointer(locATex, 2, GLES20.GL_FLOAT, false, 16, localQuad)
                                 GLES20.glEnableVertexAttribArray(locATex)
 
-                                GLES20.glUniformMatrix4fv(locMvp, 1, false, identityMvp, 0)
+                                GLES20.glUniformMatrix4fv(locMvp, 1, false, frameMvp, 0)
                                 GLES20.glUniformMatrix4fv(locTexMtx, 1, false, localTexMatrix, 0)
                                 GLES20.glUniform1i(locFilterMode, snapFilterCode)
                                 GLES20.glUniform1i(locEffectMode, snapEffectCode)
@@ -1752,7 +1820,7 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
                                 GLES20.glUniform1f(locNight, if (snapNight) 1f else 0f)
                                 GLES20.glUniform1f(locTime, relTimeSec)
                                 GLES20.glUniform2f(locTexelSize, 1f / encW.toFloat(), 1f / encH.toFloat())
-                                GLES20.glUniform3f(locMotion, 0f, 0f, 0f)
+                                GLES20.glUniform3f(locMotion, snapMotionX, snapMotionY, snapMotionMag)
                                 if (locExtraFlags >= 0) {
                                     GLES20.glUniform3f(
                                         locExtraFlags,
@@ -1812,7 +1880,14 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
                                     GLES20.glDisable(GLES20.GL_BLEND)
                                 }
 
-                                EGLExt.eglPresentationTimeANDROID(tDisplay, tSurface, decInfo.presentationTimeUs * 1000L)
+                                val outPtsNs = if (isTimeLapseFx) {
+                                    val p = compressedOutPtsUs * 1000L
+                                    compressedOutPtsUs += 33_333L
+                                    p
+                                } else {
+                                    decInfo.presentationTimeUs * 1000L
+                                }
+                                EGLExt.eglPresentationTimeANDROID(tDisplay, tSurface, outPtsNs)
                                 EGL14.eglSwapBuffers(tDisplay, tSurface)
                                 drainEncoder(false)
                             }
@@ -1950,7 +2025,7 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
         "vhs_tape" -> 21
         "crt_monitor" -> 22
         "super8_film", "vintage_super8", "film_16mm" -> 23
-        "portrait_bokeh", "video_bokeh" -> 24
+        "portrait_bokeh", "video_bokeh", "macro_focus", "dolly_zoom" -> 24
         "tilt_shift" -> 25
         "vignette" -> 26
         "soft_halation" -> 27
@@ -2657,20 +2732,23 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
                 } else if (uEffectMode == 3) {
                     float htPitch = mix(200.0, 92.0, uStyleParams.y);
                     float st = halftone45(sUv, lum, htPitch);
-                    float inkTh = mix(0.32, 0.13, uStyleParams.z);
+                    float inkTh = mix(0.30, 0.12, uStyleParams.z);
                     float ink = smoothstep(inkTh, inkTh + 0.16, edge);
                     float paper = lum > 0.66 ? 0.985 : (lum < 0.20 ? 0.032 : st);
                     float finalVal = mix(paper, 0.022, ink);
                     vec3 mangaCol = vec3(finalVal * 0.992, finalVal * 0.985, finalVal * 0.968);
+                    vec3 natComic = clamp(mix(vec3(lum), smoothed, 1.25) * (0.42 + 0.65 * paper), 0.0, 1.0);
+                    vec3 tintedManga = mix(natComic, vec3(0.022, 0.024, 0.045), ink);
                     float chroma = max(max(smoothed.r, smoothed.g), smoothed.b) - min(min(smoothed.r, smoothed.g), smoothed.b);
-                    vec3 basePop = lum > 0.76 ? vec3(0.99, 0.94, 0.38)
+                    vec3 basePop = lum > 0.78 ? vec3(0.99, 0.94, 0.38)
                                  : (lum < 0.22 ? vec3(0.05, 0.08, 0.24)
                                  : (chroma < 0.10 ? vec3(0.20, 0.75, 0.98)
                                  : (smoothed.r >= smoothed.g && smoothed.r >= smoothed.b
                                      ? (smoothed.r > smoothed.g + 0.15 ? vec3(0.94, 0.14, 0.24) : vec3(0.99, 0.76, 0.58))
                                      : (smoothed.b >= smoothed.r && smoothed.b >= smoothed.g ? vec3(0.12, 0.40, 0.94) : vec3(0.06, 0.74, 0.52)))));
                     vec3 popCol = mix(mix(basePop * 0.70, basePop, st), vec3(0.022, 0.024, 0.045), ink);
-                    color = mix(mangaCol, popCol, clamp(uStyleParams.w, 0.0, 1.0));
+                    float colDial = clamp(uStyleParams.w, 0.0, 1.0);
+                    color = (colDial <= 0.45) ? mix(mangaCol, tintedManga, colDial / 0.45) : mix(tintedManga, popCol, (colDial - 0.45) / 0.55);
                 } else if (uEffectMode == 4) {
                     float chroma = max(max(smoothed.r, smoothed.g), smoothed.b) - min(min(smoothed.r, smoothed.g), smoothed.b);
                     vec3 basePop = lum > 0.76 ? vec3(0.99, 0.94, 0.38)
@@ -2811,32 +2889,70 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
                     );
                     color = mix(irCol, solCol, clamp(uStyleParams.w, 0.0, 1.0));
                 } else if (uEffectMode == 21) {
-                    float bleed = 0.002 + uStyleParams.y * 0.014;
-                    float trackY = fract(uv.y + uTime * 0.16);
-                    float jitter = (smoothstep(0.92, 0.96, trackY) - smoothstep(0.96, 1.0, trackY)) * uStyleParams.z * 0.022 * sin(uv.y * 120.0 + uTime * 28.0);
+                    // VHS 90S: True R/B Horizontal Chroma Bleed + Crisp Scanlines + Rolling White Tracking Bars & Tape Snow (baked into Video!)
+                    float bleed = 0.004 + uStyleParams.y * 0.018;
+                    float trackY = fract(sUv.y + uTime * 0.24);
+                    float trackBand = exp(-pow((trackY - 0.5) / 0.028, 2.0)) * (0.28 + uStyleParams.z * 0.72);
+                    float bottomBand = exp(-pow((sUv.y - 0.95) / 0.016, 2.0)) * (0.32 + uStyleParams.z * 0.65);
+                    float jitter = (trackBand + bottomBand) * 0.018 * sin(sUv.y * 140.0 + uTime * 32.0);
                     float rC = texture2D(sTexture, clamp(uv + vec2(-bleed + jitter, 0.0), 0.0, 1.0)).r;
                     float bC = texture2D(sTexture, clamp(uv + vec2( bleed + jitter, 0.0), 0.0, 1.0)).b;
-                    float band = step(0.982 - uStyleParams.z * 0.025, sin(uv.y * 14.0 + uTime * 4.5)) * (0.10 + uStyleParams.z * 0.16);
-                    vec3 vhs = vec3(rC, color.g, bC) + vec3(band);
+                    float scan = 1.0 - 0.14 * (0.5 + 0.5 * sin(sUv.y * 560.0));
+                    float snowDash = step(0.75 - uStyleParams.z * 0.24, paperHash(floor(vec2(sUv.x * 48.0, sUv.y * 220.0)) + vec2(floor(uTime * 18.0), 3.1)));
+                    float snow = (trackBand * (0.35 + snowDash * 0.65) + bottomBand * (0.38 + snowDash * 0.75)) * 0.58;
+                    vec3 vhs = vec3(rC, color.g, bC) * scan + vec3(snow);
                     float vLum = luma(vhs);
-                    color = clamp(mix(vhs, vec3(vLum * 1.02, vLum, vLum * 0.96) + 0.04, uStyleParams.w * 0.22), 0.0, 1.0);
+                    color = clamp(mix(vhs, vec3(vLum * 1.02, vLum, vLum * 0.96) + 0.04, uStyleParams.w * 0.28), 0.0, 1.0);
                 } else if (uEffectMode == 22) {
-                    vec2 cUv = uv - 0.5;
-                    float curve = uStyleParams.z * 0.22;
-                    vec2 warped = clamp(uv + cUv * dot(cUv, cUv) * curve, 0.0, 1.0);
-                    vec3 crtCol = texture2D(sTexture, warped).rgb;
-                    float scanDepth = 0.08 + uStyleParams.y * 0.32;
-                    float scan = (1.0 - scanDepth) + scanDepth * sin(warped.y * 440.0);
-                    float phosphor = 1.0 + uStyleParams.w * 0.18;
-                    color = clamp(crtCol * scan * vec3(1.0, phosphor, 1.03), 0.0, 1.0);
+                    // CRT TV: Bold Horizontal Scanlines + RGB Trinitron Phosphor Aperture Grille + Curved Glass Bezel (baked into Video!)
+                    vec2 cUv = sUv - 0.5;
+                    float curve = 0.12 + uStyleParams.z * 0.30;
+                    vec2 sWarped = sUv + cUv * dot(cUv, cUv) * curve;
+                    vec2 uvWarped = clamp(uv + (uv - 0.5) * dot(cUv, cUv) * curve, 0.0, 1.0);
+                    if (sWarped.x < 0.012 || sWarped.x > 0.988 || sWarped.y < 0.012 || sWarped.y > 0.988) {
+                        color = vec3(0.015, 0.020, 0.032);
+                    } else {
+                        vec3 crtCol = texture2D(sTexture, uvWarped).rgb;
+                        float scanDepth = 0.16 + uStyleParams.y * 0.38;
+                        float scan = 1.0 - scanDepth * (0.5 + 0.5 * sin(sWarped.y * 920.0));
+                        float triadX = sWarped.x * 980.0;
+                        vec3 pMask = mix(vec3(1.0), vec3(0.74 + 0.40 * (0.5 + 0.5 * sin(triadX)), 0.74 + 0.40 * (0.5 + 0.5 * sin(triadX + 2.0944)), 0.74 + 0.40 * (0.5 + 0.5 * sin(triadX + 4.1888))), 0.35 + uStyleParams.w * 0.48);
+                        float vig = clamp(1.08 - dot(cUv, cUv) * 2.05, 0.15, 1.0);
+                        vec2 q = abs(sWarped - 0.5) - vec2(0.44, 0.44);
+                        float bezel = 1.0 - smoothstep(0.0, 0.042, length(max(q, 0.0)) - 0.024);
+                        color = clamp(crtCol * vec3(1.02, 1.0 + uStyleParams.w * 0.14, 1.04) * (1.05 + uStyleParams.w * 0.14) * pMask * scan * vig * bezel, 0.0, 1.0);
+                    }
                 } else if (uEffectMode == 23) {
+                    // SUPER 8MM: Moody Kodachrome + Scrolling Left Black Sprocket Strip + Floating Dust + Vertical Scratch (baked into Video!)
                     float flick = 1.0 + sin(uTime * 19.0) * 0.035 * uStyleParams.w + (paperHash(vec2(floor(uTime * 18.0), 3.7)) - 0.5) * 0.06 * uStyleParams.w;
-                    vec3 warm8 = vec3(color.r * 1.12 + 0.035, color.g * 1.03 + 0.012, color.b * 0.82 - 0.02) * flick;
-                    float scratchX = abs(fract(uv.x * 7.0 + floor(uTime * 10.0) * 0.37) - 0.5);
-                    float scratch = (1.0 - smoothstep(0.0, 0.008, scratchX)) * uStyleParams.z * 0.24;
-                    vec2 gateD = abs(uv - 0.5) * 2.0;
-                    float gateEdge = smoothstep(1.0 - uStyleParams.y * 0.14, 1.0, max(gateD.x, gateD.y));
-                    color = clamp(warm8 + vec3(scratch * 0.9, scratch * 0.82, scratch * 0.65), 0.0, 1.0) * (1.0 - gateEdge * 0.88);
+                    float l8 = luma(color);
+                    vec3 c8 = mix(vec3(l8), color, 0.74);
+                    c8 = clamp((c8 - 0.48) * 1.26 + 0.44, 0.0, 1.0);
+                    vec3 warm8 = clamp(c8 * vec3(1.08, 0.98, 0.78) * mix(0.84, 0.98, uStyleParams.w) * flick + vec3(0.020, 0.010, -0.014), 0.0, 1.0);
+                    float leak8 = exp(-length((sUv - vec2(0.94, 0.14)) * vec2(1.45, 1.05)) * 2.9) * 0.34;
+                    warm8 = clamp(warm8 + vec3(1.0, 0.46, 0.14) * leak8, 0.0, 1.0);
+                    vec2 vd8 = (sUv - 0.5) * 1.48;
+                    warm8 *= clamp(1.0 - dot(vd8, vd8) * 0.60, 0.24, 1.0);
+                    vec2 dGrid = sUv * vec2(32.0, 44.0);
+                    float dRand = paperHash(floor(dGrid) + vec2(floor(uTime * 14.0), 5.3));
+                    float dust = step(0.965 - uStyleParams.z * 0.045, dRand) * (1.0 - smoothstep(0.04, 0.18, length(fract(dGrid) - 0.5))) * (0.45 + uStyleParams.z * 0.55);
+                    float scratchX = abs(fract(sUv.x * 7.0 + floor(uTime * 10.0) * 0.37) - 0.5);
+                    float scratch = (1.0 - smoothstep(0.0, 0.008, scratchX)) * uStyleParams.z * 0.28;
+                    warm8 = clamp(warm8 + vec3(0.98, 0.93, 0.82) * (dust * 0.65 + scratch), 0.0, 1.0);
+                    float gateOn = smoothstep(0.05, 0.25, uStyleParams.y);
+                    float railW = 0.058 * (0.65 + uStyleParams.y * 0.45);
+                    if (gateOn > 0.01 && sUv.x < railW) {
+                        float spY = fract(sUv.y * 9.0 + uTime * 1.15);
+                        float inSpX = step(railW * 0.22, sUv.x) * step(sUv.x, railW * 0.78);
+                        float inSpY = step(0.32, spY) * step(spY, 0.68);
+                        vec3 stripCol = mix(vec3(0.025, 0.025, 0.032), vec3(0.95, 0.92, 0.84), inSpX * inSpY * 0.90);
+                        warm8 = mix(warm8, stripCol, gateOn);
+                    } else if (gateOn > 0.01 && sUv.x > 1.0 - railW * 0.32) {
+                        warm8 = mix(warm8, vec3(0.025, 0.025, 0.032), gateOn);
+                    }
+                    vec2 gateD = abs(sUv - 0.5) * 2.0;
+                    float gateEdge = smoothstep(1.0 - uStyleParams.y * 0.10, 1.0, max(gateD.x, gateD.y));
+                    color = warm8 * (1.0 - gateEdge * 0.86 * gateOn);
                 } else if (uEffectMode == 24) {
                     float focusR = 0.12 + uStyleParams.y * 0.30;
                     float feather = 0.14 + uStyleParams.z * 0.36;

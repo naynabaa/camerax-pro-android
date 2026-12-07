@@ -685,7 +685,9 @@ object EffectStudioEngine {
         atmosId: String,
         atmosNorm: FloatArray,
         beautyId: String,
-        beautyNorm: FloatArray
+        beautyNorm: FloatArray,
+        skipBeauty: Boolean = false,
+        skipInstantLeak: Boolean = false
     ) {
         val w = bitmap.width.toFloat()
         val h = bitmap.height.toFloat()
@@ -693,8 +695,8 @@ object EffectStudioEngine {
         val canvas = Canvas(bitmap)
         val diag = kotlin.math.hypot(w.toDouble(), h.toDouble()).toFloat()
 
-        // 1. Instant Film Leak edge burn if active on Style slot
-        if (styleId == "instant_leak" && styleNorm[0] > 0.02f) {
+        // 1. Instant Film Leak edge burn if active on Style slot (skipped when already GPU-baked)
+        if (!skipInstantLeak && styleId == "instant_leak" && styleNorm[0] > 0.02f) {
             val strength = styleNorm[0]
             val leak = styleNorm[1]
             val warmth = styleNorm[2]
@@ -888,8 +890,22 @@ object EffectStudioEngine {
                 }
                 "cyber_glitch" -> {
                     val srcCopy = bitmap.copy(Bitmap.Config.ARGB_8888, false)
-                    val sliceCount = (8 + p2 * 16).toInt()
                     val rgbShift = (w * (0.008f + p1 * 0.022f) * intensity)
+                    // Global cyan/magenta chromatic channel offset matching live GLSL cyber_glitch
+                    val redShiftPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        alpha = (intensity * (58f + p1 * 65f)).toInt().coerceIn(0, 125)
+                        xfermode = PorterDuffXfermode(PorterDuff.Mode.SCREEN)
+                        colorFilter = android.graphics.PorterDuffColorFilter(Color.rgb(255, 64, 180), PorterDuff.Mode.MULTIPLY)
+                    }
+                    val cyanShiftPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        alpha = (intensity * (58f + p1 * 65f)).toInt().coerceIn(0, 125)
+                        xfermode = PorterDuffXfermode(PorterDuff.Mode.SCREEN)
+                        colorFilter = android.graphics.PorterDuffColorFilter(Color.rgb(40, 230, 255), PorterDuff.Mode.MULTIPLY)
+                    }
+                    canvas.drawBitmap(srcCopy, rgbShift, 0f, redShiftPaint)
+                    canvas.drawBitmap(srcCopy, -rgbShift, 0f, cyanShiftPaint)
+
+                    val sliceCount = (8 + p2 * 16).toInt()
                     val tearPaint = Paint(Paint.ANTI_ALIAS_FLAG)
                     for (i in 0 until sliceCount) {
                         val sy = (rng.nextFloat() * h * 0.92f).toInt().coerceIn(0, (h - 4f).toInt().coerceAtLeast(1))
@@ -913,8 +929,8 @@ object EffectStudioEngine {
             }
         }
 
-        // 3. Slot 3: BEAUTY (Softbox Face Light, Radiant Glow & Editorial Polish)
-        if (beautyId != "none" && beautyNorm[0] > 0.02f) {
+        // 3. Slot 3: BEAUTY fallback (skipped when ProGpuPhotoRenderer already baked GPU skin-masked beauty)
+        if (!skipBeauty && beautyId != "none" && beautyNorm[0] > 0.02f) {
             val strength = beautyNorm[0]
             val p1 = beautyNorm[1]
             val p2 = beautyNorm[2]
