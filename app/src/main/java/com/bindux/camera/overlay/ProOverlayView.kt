@@ -2223,41 +2223,7 @@ class ProOverlayView @JvmOverloads constructor(
                 canvas.drawCircle(w * 0.5f, h * 0.44f, Math.min(w, h) * 0.16f, reticlePaint)
             }
             "long_exposure" -> {
-                // Silky horizontal light trails & atmospheric wash
-                filterGradingPaint.color = Color.parseColor("#1A0F172A")
-                canvas.drawRect(0f, 0f, w, h, filterGradingPaint)
-
-                val trailPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    style = Paint.Style.STROKE
-                    strokeCap = Paint.Cap.ROUND
-                }
-                val shift = ((timeSec * 0.35) % 1.0).toFloat()
-                for (i in 0..3) {
-                    val y = h * (0.58f + i * 0.065f)
-                    val xStart = ((shift + i * 0.22f) % 1.0f) * w * 1.2f - w * 0.3f
-                    val xEnd = xStart + w * 0.42f
-                    trailPaint.strokeWidth = dpToPx(4.5f - i * 0.5f)
-                    trailPaint.shader = LinearGradient(
-                        xStart, y, xEnd, y,
-                        intArrayOf(
-                            Color.TRANSPARENT,
-                            if (i % 2 == 0) Color.parseColor("#99F59E0B") else Color.parseColor("#88EF4444"),
-                            Color.TRANSPARENT
-                        ),
-                        floatArrayOf(0f, 0.5f, 1f),
-                        Shader.TileMode.CLAMP
-                    )
-                    canvas.drawLine(xStart, y, xEnd, y, trailPaint)
-                }
-                trailPaint.shader = LinearGradient(
-                    0f, h * 0.42f, w, h * 0.46f,
-                    intArrayOf(Color.TRANSPARENT, Color.parseColor("#5538BDF8"), Color.TRANSPARENT),
-                    null, Shader.TileMode.CLAMP
-                )
-                trailPaint.strokeWidth = dpToPx(3f)
-                canvas.drawLine(0f, h * 0.44f, w, h * 0.42f, trailPaint)
-                trailPaint.shader = null
-                needsAnim = true
+                // Live GPU Long Exposure highlight trails & silky ND smoothing render directly in OpenGLSurfaceProcessor with zero fake overlay lines
             }
             "light_painting" -> {
                 // Luminous neon light-trail curves in low light
@@ -2324,40 +2290,10 @@ class ProOverlayView @JvmOverloads constructor(
                 canvas.drawLine(rx, ry + r - dpToPx(4f), rx, ry + r + len, macroPaint)
             }
             "tilt_shift" -> {
-                // Miniature top & bottom soft blur bands + focal plane guide
-                filterSecondaryPaint.shader = LinearGradient(
-                    0f, 0f, 0f, h,
-                    intArrayOf(
-                        Color.parseColor("#7A0F172A"),
-                        Color.parseColor("#2E0F172A"),
-                        Color.TRANSPARENT,
-                        Color.TRANSPARENT,
-                        Color.parseColor("#2E0F172A"),
-                        Color.parseColor("#7A0F172A")
-                    ),
-                    floatArrayOf(0f, 0.24f, 0.36f, 0.64f, 0.76f, 1.0f),
-                    Shader.TileMode.CLAMP
-                )
-                canvas.drawRect(0f, 0f, w, h, filterSecondaryPaint)
-                filterSecondaryPaint.shader = null
-                val bandPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    style = Paint.Style.STROKE
-                    strokeWidth = dpToPx(1f)
-                    color = Color.parseColor("#55FACC15")
-                }
-                canvas.drawLine(0f, h * 0.35f, w, h * 0.35f, bandPaint)
-                canvas.drawLine(0f, h * 0.65f, w, h * 0.65f, bandPaint)
+                // Rendered cleanly in GPU GLSL with live POS, BAND & ANGLE focal-plane optical blur (no static misaligned bars)
             }
             "double_exposure" -> {
-                // Layered dual-exposure dreamlike wash
-                filterSecondaryPaint.shader = LinearGradient(
-                    0f, 0f, w, h,
-                    intArrayOf(Color.parseColor("#2EF472B6"), Color.parseColor("#1CFACC15"), Color.parseColor("#3038BDF8")),
-                    floatArrayOf(0f, 0.5f, 1f),
-                    Shader.TileMode.CLAMP
-                )
-                canvas.drawRect(0f, 0f, w, h, filterSecondaryPaint)
-                filterSecondaryPaint.shader = null
+                // Live GPU 35mm Double Exposure renders directly in OpenGLSurfaceProcessor with zero hazy overlay tint
             }
             "panorama" -> {
                 // Distinct Creative Effect: 360° Tiny Planet Polar Globe & Ultra-Wide Horizon Reticle
@@ -2569,50 +2505,7 @@ class ProOverlayView @JvmOverloads constructor(
                 needsAnim = true
             }
             "motion_blur" -> {
-                // Directional shutter-drag streaks driven by live CameraX ImageAnalysis Y-plane motion vectors
-                val dirLen = Math.hypot(motionBlurDirX.toDouble(), motionBlurDirY.toDouble()).toFloat().coerceAtLeast(0.001f)
-                val ux = motionBlurDirX / dirLen
-                val uy = motionBlurDirY / dirLen
-                val mag = motionBlurMagnitude.coerceIn(0f, 1f)
-                val streakPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    style = Paint.Style.STROKE
-                    strokeCap = Paint.Cap.ROUND
-                }
-                val baseLen = w * (0.14f + 0.34f * mag)
-                val alphaInt = (42 + (120 * mag).toInt()).coerceIn(42, 165)
-                for (i in 0..6) {
-                    val phase = (((timeSec * (0.55 + mag * 1.15 + (i % 3) * 0.18)) + i * 0.16) % 1.0).toFloat()
-                    val cx = w * (0.16f + 0.68f * ((i * 0.23f + phase) % 1.0f))
-                    val cy = h * (0.20f + i * 0.09f)
-                    val halfL = baseLen * (0.45f + (i % 3) * 0.14f)
-                    val x1 = cx - ux * halfL
-                    val y1 = cy - uy * halfL
-                    val x2 = cx + ux * halfL
-                    val y2 = cy + uy * halfL
-                    streakPaint.strokeWidth = dpToPx(2.2f + (i % 3) * 0.9f + mag * 2.0f)
-                    streakPaint.shader = LinearGradient(
-                        x1, y1, x2, y2,
-                        intArrayOf(Color.TRANSPARENT, Color.argb(alphaInt, 226, 232, 240), Color.TRANSPARENT),
-                        null, Shader.TileMode.CLAMP
-                    )
-                    canvas.drawLine(x1, y1, x2, y2, streakPaint)
-                }
-                streakPaint.shader = null
-
-                val velPct = (mag * 100f).toInt().coerceIn(0, 100)
-                val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.parseColor("#E6E2E8F0")
-                    textSize = dpToPx(11f)
-                    typeface = Typeface.MONOSPACE
-                    isFakeBoldText = true
-                }
-                canvas.drawText(
-                    "MOTION BLUR · VEL ${velPct}% · ${motionBlurShutterLabel}",
-                    dpToPx(18f),
-                    dpToPx(118f),
-                    badgePaint
-                )
-                needsAnim = true
+                // Live GPU Action Pan directional streaks render directly in OpenGLSurfaceProcessor with zero distracting overlay lines
             }
             "action_stabilization" -> {
                 // Horizon Lock active gimbal safety frame & counter-rotated horizontal lock line
@@ -2861,26 +2754,7 @@ class ProOverlayView @JvmOverloads constructor(
 
         // 2. Anamorphic Flare Streak (Cyan-blue & warm amber horizontal sci-fi streaks)
         if (enableCineFlare || effect == "anamorphic_flare") {
-            val cy = h * 0.44f
-            val streakH = dpToPx(18f)
-            cineFlarePaint.shader = LinearGradient(
-                0f, cy, w, cy,
-                intArrayOf(Color.TRANSPARENT, Color.parseColor("#B300D4FF"), Color.parseColor("#E6FFFFFF"), Color.parseColor("#B300D4FF"), Color.TRANSPARENT),
-                floatArrayOf(0f, 0.35f, 0.5f, 0.65f, 1f),
-                Shader.TileMode.CLAMP
-            )
-            canvas.drawRect(0f, cy - streakH, w, cy + streakH, cineFlarePaint)
-
-            val cy2 = h * 0.56f
-            val streakH2 = dpToPx(10f)
-            cineFlarePaint.shader = LinearGradient(
-                0f, cy2, w, cy2,
-                intArrayOf(Color.TRANSPARENT, Color.parseColor("#88F59E0B"), Color.parseColor("#CCFFFFFF"), Color.parseColor("#88F59E0B"), Color.TRANSPARENT),
-                floatArrayOf(0f, 0.38f, 0.58f, 0.72f, 1f),
-                Shader.TileMode.CLAMP
-            )
-            canvas.drawRect(0f, cy2 - streakH2, w, cy2 + streakH2, cineFlarePaint)
-            cineFlarePaint.shader = null
+            // Real highlight-reactive Panavision anamorphic streaks render directly in OpenGLSurfaceProcessor with zero static overlay bars
         }
 
         // 3. Retro Orange Date Stamp Watermark ('YY MM dd HH:mm)

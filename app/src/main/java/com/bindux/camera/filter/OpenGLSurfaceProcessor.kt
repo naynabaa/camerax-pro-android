@@ -2507,6 +2507,31 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
                 return fract(sin(dot(uv, vec2(127.1, 311.7))) * 43758.5453);
             }
 
+            vec2 nHash2(vec2 p) {
+                return fract(sin(vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)))) * 43758.5453);
+            }
+
+            float nValue(vec2 p) {
+                vec2 i = floor(p);
+                vec2 f = fract(p);
+                vec2 u = f * f * (3.0 - 2.0 * f);
+                float a = paperHash(i);
+                float b = paperHash(i + vec2(1.0, 0.0));
+                float c = paperHash(i + vec2(0.0, 1.0));
+                float d = paperHash(i + vec2(1.0, 1.0));
+                return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+            }
+
+            float nFbm(vec2 p) {
+                float v = 0.0;
+                v += 0.54 * nValue(p);
+                p = p * 2.07 + vec2(13.1, 7.4);
+                v += 0.30 * nValue(p);
+                p = p * 2.05 + vec2(5.7, 19.3);
+                v += 0.16 * nValue(p);
+                return v;
+            }
+
             vec3 kuwaharaOil(vec2 uv, float spread) {
                 // Fast live Flow-Guided Kuwahara: aligns brushstroke quadrants to local edge tangent!
                 vec2 gStep = uTexelSize * (spread * 1.4);
@@ -2548,6 +2573,41 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
                 float w2 = 1.0 / (1.0 + v2 * v2 * 9200.0);
                 float w3 = 1.0 / (1.0 + v3 * v3 * 9200.0);
                 return (m0 * w0 + m1 * w1 + m2 * w2 + m3 * w3) / max(w0 + w1 + w2 + w3, 0.001);
+            }
+
+            float beautySkinMask(vec3 c) {
+                // Precision YCbCr + Chromatic Skin Ellipse (1:1 matched with ProGpuPhotoRenderer)
+                float lum = luma(c);
+                float cb = -0.168736 * c.r - 0.331264 * c.g + 0.500000 * c.b + 0.5;
+                float cr =  0.500000 * c.r - 0.418688 * c.g - 0.081312 * c.b + 0.5;
+                float cbM = smoothstep(0.28, 0.36, cb) * (1.0 - smoothstep(0.475, 0.525, cb));
+                float crM = smoothstep(0.528, 0.558, cr) * (1.0 - smoothstep(0.675, 0.725, cr));
+                float rDom = smoothstep(0.025, 0.095, c.r - c.g) * smoothstep(0.055, 0.15, c.r - c.b);
+                float lumOk = smoothstep(0.10, 0.24, lum) * (1.0 - smoothstep(0.84, 0.96, lum));
+                return clamp(cbM * crM * rDom * lumOk, 0.0, 1.0);
+            }
+
+            vec3 beautyBilateralDelta(vec2 uv, vec3 rawC, float radScale, float sigmaColor) {
+                float inv2C = 0.5 / max(sigmaColor * sigmaColor, 0.001);
+                vec2 r1 = uTexelSize * (2.6 * radScale);
+                vec2 r2 = uTexelSize * (5.8 * radScale);
+                vec3 acc = rawC;
+                float wSum = 1.0;
+                vec3 s, df; float w;
+                s = texture2D(sTexture, clamp(uv + vec2(-r1.x, -r1.y), 0.0, 1.0)).rgb; df = (s - rawC) * vec3(0.85, 1.15, 0.80); w = exp(-0.18 - dot(df, df) * inv2C); acc += s * w; wSum += w;
+                s = texture2D(sTexture, clamp(uv + vec2( r1.x, -r1.y), 0.0, 1.0)).rgb; df = (s - rawC) * vec3(0.85, 1.15, 0.80); w = exp(-0.18 - dot(df, df) * inv2C); acc += s * w; wSum += w;
+                s = texture2D(sTexture, clamp(uv + vec2(-r1.x,  r1.y), 0.0, 1.0)).rgb; df = (s - rawC) * vec3(0.85, 1.15, 0.80); w = exp(-0.18 - dot(df, df) * inv2C); acc += s * w; wSum += w;
+                s = texture2D(sTexture, clamp(uv + vec2( r1.x,  r1.y), 0.0, 1.0)).rgb; df = (s - rawC) * vec3(0.85, 1.15, 0.80); w = exp(-0.18 - dot(df, df) * inv2C); acc += s * w; wSum += w;
+                s = texture2D(sTexture, clamp(uv + vec2(-r2.x, 0.0), 0.0, 1.0)).rgb; df = (s - rawC) * vec3(0.85, 1.15, 0.80); w = exp(-0.55 - dot(df, df) * inv2C); acc += s * w; wSum += w;
+                s = texture2D(sTexture, clamp(uv + vec2( r2.x, 0.0), 0.0, 1.0)).rgb; df = (s - rawC) * vec3(0.85, 1.15, 0.80); w = exp(-0.55 - dot(df, df) * inv2C); acc += s * w; wSum += w;
+                s = texture2D(sTexture, clamp(uv + vec2(0.0, -r2.y), 0.0, 1.0)).rgb; df = (s - rawC) * vec3(0.85, 1.15, 0.80); w = exp(-0.55 - dot(df, df) * inv2C); acc += s * w; wSum += w;
+                s = texture2D(sTexture, clamp(uv + vec2(0.0,  r2.y), 0.0, 1.0)).rgb; df = (s - rawC) * vec3(0.85, 1.15, 0.80); w = exp(-0.55 - dot(df, df) * inv2C); acc += s * w; wSum += w;
+                vec2 r2d = r2 * 0.7071;
+                s = texture2D(sTexture, clamp(uv + vec2(-r2d.x, -r2d.y), 0.0, 1.0)).rgb; df = (s - rawC) * vec3(0.85, 1.15, 0.80); w = exp(-0.65 - dot(df, df) * inv2C); acc += s * w; wSum += w;
+                s = texture2D(sTexture, clamp(uv + vec2( r2d.x, -r2d.y), 0.0, 1.0)).rgb; df = (s - rawC) * vec3(0.85, 1.15, 0.80); w = exp(-0.65 - dot(df, df) * inv2C); acc += s * w; wSum += w;
+                s = texture2D(sTexture, clamp(uv + vec2(-r2d.x,  r2d.y), 0.0, 1.0)).rgb; df = (s - rawC) * vec3(0.85, 1.15, 0.80); w = exp(-0.65 - dot(df, df) * inv2C); acc += s * w; wSum += w;
+                s = texture2D(sTexture, clamp(uv + vec2( r2d.x,  r2d.y), 0.0, 1.0)).rgb; df = (s - rawC) * vec3(0.85, 1.15, 0.80); w = exp(-0.65 - dot(df, df) * inv2C); acc += s * w; wSum += w;
+                return (acc / max(wSum, 0.001)) - rawC;
             }
 
             vec3 applyColorGrade(vec3 c, vec2 uv) {
@@ -2967,11 +3027,20 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
                     float hiPop = smoothstep(0.75, 0.96, luma(blurred)) * uStyleParams.w * 0.22;
                     color = mix(color, clamp(blurred + vec3(hiPop), 0.0, 1.0), mask);
                 } else if (uEffectMode == 25) {
-                    float ang = (uStyleParams.w - 0.5) * 1.5708;
-                    vec2 p = sUv - vec2(0.5, uStyleParams.z);
+                    // TILT-SHIFT MINIATURE LENS: Strong 2-Ring Creamy Optical Blur + Crisp BAND / POS / ANGLE (baked into Preview & Video!)
+                    float ang = (uStyleParams.w - 0.5) * 3.14159;
+                    vec2 p = sUv - vec2(0.5, clamp(uStyleParams.z, 0.12, 0.88));
                     float rotY = abs(p.y * cos(ang) - p.x * sin(ang));
-                    float halfBand = 0.06 + uStyleParams.y * 0.22;
-                    color = mix(color, smoothSample(uv, 3.8), smoothstep(halfBand, halfBand + 0.24, rotY));
+                    float halfBand = 0.045 + uStyleParams.y * 0.16;
+                    float blurM = smoothstep(halfBand, halfBand + 0.14, rotY);
+                    if (blurM > 0.005) {
+                        float r1 = (4.5 + uEffectIntensity * 6.5) * (0.4 + 0.6 * blurM);
+                        float r2 = (9.5 + uEffectIntensity * 12.0) * (0.4 + 0.6 * blurM);
+                        vec3 tiltBlur = smoothSample(uv, r1) * 0.48 + smoothSample(uv, r2) * 0.52;
+                        color = mix(color, tiltBlur, blurM);
+                    }
+                    float tLum = luma(color);
+                    color = clamp(mix(vec3(tLum), color, 1.0 + 0.20 * uEffectIntensity), 0.0, 1.0);
                 } else if (uEffectMode == 26) {
                     vec2 vd = (sUv - 0.5) * 1.42;
                     float falloff = pow(1.0 / sqrt(1.0 + dot(vd, vd)), 4.0);
@@ -2990,19 +3059,30 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
                     vec3 halo = (hAcc / 7.5) * vec3(1.38, 0.48, 0.18);
                     color = 1.0 - (1.0 - color) * (1.0 - clamp(halo, 0.0, 0.85));
                 } else if (uEffectMode == 28) {
+                    // CINEMA ACTION-PAN & SHUTTER-DRAG: 17-Tap Specular Directional Streaks + Center Subject Lock (INTENSE, SPREAD, ANGLE, SMOOTH)
                     float ang = (uStyleParams.z - 0.5) * 3.14159;
-                    vec2 dir = abs(uStyleParams.z - 0.5) > 0.03 ? vec2(cos(ang), sin(ang)) : normalize(vec2(uMotionVector.x, uMotionVector.y) + vec2(0.0001, 0.0));
-                    float spread = (3.0 + 18.0 * max(uStyleParams.y, uMotionVector.z)) * clamp(uEffectIntensity, 0.15, 1.0);
-                    vec2 stepUv = dir * uTexelSize * (spread * 0.25);
+                    vec2 dir = vec2(cos(ang), sin(ang));
+                    float velBoost = 1.0 + uMotionVector.z * 0.35;
+                    float spread = (4.5 + 26.0 * uStyleParams.y) * (0.35 + 0.65 * clamp(uEffectIntensity, 0.10, 1.0)) * (0.78 + uStyleParams.w * 0.58) * velBoost;
+                    vec2 stepUv = dir * uTexelSize * (spread * 0.34);
+                    float sigmaDen = 15.0 + uStyleParams.w * 28.0;
                     vec3 acc = vec3(0.0);
                     float wSum = 0.0;
-                    for (int k = -4; k <= 4; k++) {
+                    for (int k = -8; k <= 8; k++) {
                         float fk = float(k);
-                        float w = 1.0 - (abs(fk) / 5.2);
-                        acc += texture2D(sTexture, clamp(uv + stepUv * fk, 0.0, 1.0)).rgb * w;
-                        wSum += w;
+                        vec3 sCol = texture2D(sTexture, clamp(uv + stepUv * fk, 0.0, 1.0)).rgb;
+                        float env = exp(-(fk * fk) / sigmaDen);
+                        float hiW = 1.0 + pow(luma(sCol), 3.0) * 1.35;
+                        float wt = env * hiW;
+                        acc += sCol * wt;
+                        wSum += wt;
                     }
-                    color = acc / max(wSum, 0.001);
+                    vec3 streakCol = acc / max(wSum, 0.001);
+                    // Keep portrait subject sweet-spot sharp during live Action Pan framing while streaking the background dramatically
+                    float subjDist = length((sUv - vec2(0.5, 0.45)) * vec2(1.22, 0.86));
+                    float panZone = smoothstep(0.18, 0.48, subjDist);
+                    float livePanMix = clamp(panZone * (0.45 + 0.55 * uEffectIntensity), 0.0, 1.0);
+                    color = mix(color, streakCol, livePanMix);
                 } else if (uEffectMode == 29) {
                     float softL = softCelBand(lum, 7.0);
                     vec3 pastel = mix(vec3(softL), smoothed * (softL / max(lum, 0.02)), 0.88) * 0.78 + vec3(0.22);
@@ -3010,14 +3090,39 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
                     float outline = smoothstep(0.22, 0.50, edge) * 0.16;
                     color = clamp((pastel + vec3(tooth)) * (1.0 - outline), 0.10, 0.99);
                 } else if (uEffectMode == 30) {
-                    float shift = 0.02 + uStyleParams.y * 0.09;
-                    float ang = (uStyleParams.z - 0.5) * 0.52;
-                    vec2 d = (uv - 0.5) * 0.90;
+                    // 35MM ANALOG DOUBLE EXPOSURE: Soft Dreamy Ghost + Optical Film Exposure + Smooth CONTR (1:1 parity with Photo Capture!)
+                    float ang = (uStyleParams.z - 0.5) * 1.0472;
                     float ca = cos(ang);
                     float sa = sin(ang);
-                    vec2 gUv = clamp(vec2(d.x * ca - d.y * sa, d.x * sa + d.y * ca) + vec2(0.5 + shift, 0.48), 0.0, 1.0);
-                    vec3 ghost = texture2D(sTexture, gUv).rgb;
-                    color = clamp(mix(color, ghost, 0.44) * (1.02 + uStyleParams.w * 0.14), 0.0, 1.0);
+                    float zoom = 1.06 + uStyleParams.y * 0.14;
+                    vec2 d = (uv - vec2(0.5)) / zoom;
+                    vec2 rotD = vec2(d.x * ca - d.y * sa, d.x * sa + d.y * ca);
+                    vec2 shift = vec2(0.015 + uStyleParams.y * 0.115, -(0.008 + uStyleParams.y * 0.052)) * (0.35 + 0.65 * uEffectIntensity);
+                    vec2 gUv = rotD + vec2(0.5) - shift;
+                    vec2 gClamped = clamp(gUv, 0.0, 1.0);
+                    float edgeMask = smoothstep(0.0, 0.07, gUv.x) * smoothstep(1.0, 0.93, gUv.x) *
+                                     smoothstep(0.0, 0.07, gUv.y) * smoothstep(1.0, 0.93, gUv.y);
+                    // Dreamy 5-tap soft-focus ghost sample
+                    vec2 gOff = uTexelSize * 3.2;
+                    vec3 ghostRaw = texture2D(sTexture, gClamped).rgb * 0.44 + (
+                        texture2D(sTexture, clamp(gClamped + vec2(gOff.x, 0.0), 0.0, 1.0)).rgb +
+                        texture2D(sTexture, clamp(gClamped - vec2(gOff.x, 0.0), 0.0, 1.0)).rgb +
+                        texture2D(sTexture, clamp(gClamped + vec2(0.0, gOff.y), 0.0, 1.0)).rgb +
+                        texture2D(sTexture, clamp(gClamped - vec2(0.0, gOff.y), 0.0, 1.0)).rgb
+                    ) * 0.14;
+                    float tintStr = (0.14 + uStyleParams.w * 0.22) * uEffectIntensity;
+                    vec3 primaryFilm = clamp(color * mix(vec3(1.0), vec3(1.04, 1.01, 0.96), tintStr), 0.0, 1.0);
+                    float gLum = luma(ghostRaw);
+                    vec3 ghostToned = clamp(mix(ghostRaw, vec3(gLum * 0.92, gLum * 0.99, gLum * 1.12), tintStr * 0.85), 0.0, 1.0);
+                    float blendW = clamp(uEffectIntensity * 0.64 * edgeMask, 0.0, 0.68);
+                    vec3 alphaMix = mix(primaryFilm, ghostToned, blendW);
+                    vec3 screenMix = 1.0 - (1.0 - primaryFilm) * (1.0 - ghostToned * (blendW * 0.92));
+                    float shadowRoom = 1.0 - smoothstep(0.32, 0.88, lum);
+                    float screenShare = clamp((0.36 + uStyleParams.w * 0.44) * (0.45 + 0.55 * shadowRoom), 0.0, 0.86);
+                    vec3 exposed = mix(alphaMix, screenMix, screenShare);
+                    float cPop = 1.0 + (uStyleParams.w - 0.30) * 0.46 * uEffectIntensity;
+                    vec3 graded = clamp((exposed - 0.5) * cPop + 0.5, 0.0, 1.0);
+                    color = mix(color, graded, clamp(uEffectIntensity * 1.15, 0.0, 1.0));
                 } else if (uEffectMode == 31) {
                     float gMask = 0.28 + 0.95 * (4.0 * lum * (1.0 - lum));
                     float grain = (paperHash(uv * 512.0 + vec2(uTime * 19.7, uTime * 31.3)) - 0.5) * 0.18 * gMask;
@@ -3033,10 +3138,34 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
                     vec3 streak = (fAcc / 3.8) * vec3(0.25, 0.85, 1.38);
                     color = 1.0 - (1.0 - color) * (1.0 - clamp(streak, 0.0, 0.88));
                 } else if (uEffectMode == 33) {
-                    vec3 sL = texture2D(sTexture, clamp(uv - vec2(0.014, 0.0), 0.0, 1.0)).rgb;
-                    vec3 sR = texture2D(sTexture, clamp(uv + vec2(0.014, 0.0), 0.0, 1.0)).rgb;
-                    float trail = exp(-abs(uv.y - 0.65) * 65.0) * (1.0 - abs(uv.x - 0.5) * 1.2);
-                    color = clamp(color * 0.54 + (sL + sR) * 0.23 + vec3(0.98, 0.65, 0.12) * max(0.0, trail) * (0.28 + uStyleParams.w * 0.42), 0.0, 1.0);
+                    // REAL DSLR LONG EXPOSURE: Highlight-Extracted Light Trails + Silky ND-Filter Smooth + Subject Clarity (zero fake stripes!)
+                    float hiCut = clamp(0.90 - uStyleParams.y * 0.34, 0.48, 0.90);
+                    float silkSpread = (3.0 + 18.0 * uStyleParams.z) * (0.35 + 0.65 * clamp(uEffectIntensity, 0.10, 1.0));
+                    vec2 stepUv = vec2(silkSpread * 0.35, 0.0) * uTexelSize;
+                    vec3 silkAcc = vec3(0.0);
+                    float silkW = 0.0;
+                    vec3 trailAcc = vec3(0.0);
+                    float trailW = 0.0;
+                    for (int k = -6; k <= 6; k++) {
+                        float fk = float(k);
+                        vec3 sCol = texture2D(sTexture, clamp(uv + stepUv * fk, 0.0, 1.0)).rgb;
+                        float env = exp(-(fk * fk) / 20.0);
+                        float colDiff = length(sCol - color);
+                        float sw = env * exp(-colDiff * (5.5 - uStyleParams.z * 2.2));
+                        silkAcc += sCol * sw;
+                        silkW += sw;
+                        float hiM = smoothstep(hiCut, min(0.99, hiCut + 0.16), luma(sCol));
+                        trailAcc += sCol * (hiM * hiM) * env;
+                        trailW += env;
+                    }
+                    vec3 silkCol = silkAcc / max(silkW, 0.001);
+                    vec3 realTrail = (trailAcc / max(trailW * 0.42, 0.001)) * (0.45 + uStyleParams.w * 0.95) * (0.40 + uEffectIntensity * 0.75);
+                    float subjDist = length((sUv - vec2(0.5, 0.45)) * vec2(1.20, 0.86));
+                    float bgSilk = smoothstep(0.18, 0.48, subjDist) * uStyleParams.z * (0.40 + 0.55 * uEffectIntensity);
+                    vec3 baseC = mix(color, silkCol, clamp(bgSilk, 0.0, 0.88));
+                    float richDark = 1.0 - (1.0 - smoothstep(0.0, 0.40, lum)) * 0.12 * uEffectIntensity;
+                    baseC = clamp(baseC * richDark, 0.0, 1.0);
+                    color = clamp(1.0 - (1.0 - baseC) * (1.0 - clamp(realTrail, 0.0, 0.88)), 0.0, 1.0);
                 } else if (uEffectMode == 34) {
                     float waveY = 0.48 + 0.18 * sin(uv.x * 7.5 + uTime * 1.8);
                     float dRib = abs(uv.y - waveY);
@@ -3078,188 +3207,666 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
                     float aInt = clamp(uAtmosParams.x, 0.0, 1.0) * clamp(uVideoFlags.y, 0.35, 1.0);
                     if (aInt > 0.01) {
                         if (uAtmosMode == 1) {
-                            // 1. Soft Halation / Pro-Mist Bloom
-                            float th = mix(0.88, 0.54, uAtmosParams.y);
-                            vec2 ho = uTexelSize * (2.5 + uAtmosParams.z * 5.5);
-                            vec3 hAcc = vec3(0.0);
-                            for (int k = -2; k <= 2; k++) {
-                                float fk = float(k);
-                                vec3 sh = texture2D(sTexture, clamp(uv + vec2(ho.x * fk, 0.0), 0.0, 1.0)).rgb;
-                                vec3 sv = texture2D(sTexture, clamp(uv + vec2(0.0, ho.y * fk), 0.0, 1.0)).rgb;
-                                float bh = smoothstep(th, 0.98, luma(sh));
-                                float bv = smoothstep(th, 0.98, luma(sv));
-                                hAcc += sh * (bh * bh) + sv * (bv * bv);
+                            // 1. MASTER CINESTILL 800T / PRO-MIST HALATION: Dual-Ring 16-Tap Radial Optical Bloom (1:1 parity with Saved Photo!)
+                            float th = mix(0.90, 0.62, uAtmosParams.y);
+                            vec2 r1 = uTexelSize * (5.5 + uAtmosParams.z * 11.5);
+                            vec2 r2 = uTexelSize * (15.0 + uAtmosParams.z * 34.0);
+                            vec3 hInner = vec3(0.0);
+                            vec3 hOuter = vec3(0.0);
+                            for (int k = 0; k < 8; k++) {
+                                float a1 = float(k) * 0.785398;
+                                float a2 = a1 + 0.392699;
+                                vec3 s1 = texture2D(sTexture, clamp(uv + vec2(cos(a1), sin(a1)) * r1, 0.0, 1.0)).rgb;
+                                vec3 s2 = texture2D(sTexture, clamp(uv + vec2(cos(a2), sin(a2)) * r2, 0.0, 1.0)).rgb;
+                                float b1 = smoothstep(th, min(0.99, th + 0.22), luma(s1));
+                                float b2 = smoothstep(th, min(0.99, th + 0.22), luma(s2));
+                                hInner += s1 * (b1 * b1);
+                                hOuter += s2 * (b2 * b2);
                             }
-                            vec3 tint = mix(vec3(1.06, 1.00, 0.94), vec3(1.42, 0.46, 0.16), uAtmosParams.w);
-                            vec3 halo = clamp((hAcc / 7.2) * tint * aInt, 0.0, 0.85);
-                            color = 1.0 - (1.0 - color) * (1.0 - halo);
+                            vec3 rawBloom = (hInner * 0.56 + hOuter * 0.44) / 3.4;
+                            vec3 tint = mix(vec3(1.05, 1.02, 0.98), vec3(1.46, 0.44, 0.16), uAtmosParams.w);
+                            vec3 halo = rawBloom * tint;
+                            float edgeWrap = 1.0 - smoothstep(0.76, 0.98, lum) * 0.50;
+                            vec3 haloScaled = clamp(halo * (1.22 * aInt * edgeWrap), 0.0, 0.88);
+                            vec3 screened = 1.0 - (1.0 - color) * (1.0 - haloScaled);
+                            vec3 dyeTint = mix(vec3(0.08, 0.08, 0.09), vec3(0.24, 0.052, 0.014), uAtmosParams.w);
+                            float dyeMask = 1.0 - smoothstep(0.60, 0.94, lum);
+                            vec3 hFinal = screened + halo * dyeTint * aInt * (0.42 + 0.58 * dyeMask);
+                            hFinal = hFinal / (vec3(1.0) + max(hFinal - vec3(0.88), vec3(0.0)) * 0.65);
+                            color = clamp(hFinal, 0.0, 1.0);
                         } else if (uAtmosMode == 2) {
-                            // 2. Highlight-Reactive Anamorphic Streak Flare (Blue <-> Gold)
-                            float th = mix(0.90, 0.60, uAtmosParams.y);
-                            float span = 0.012 + uAtmosParams.z * 0.026;
-                            vec3 fAcc = vec3(0.0);
-                            for (int k = -4; k <= 4; k++) {
+                            // 2. MASTER PANAVISION ANAMORPHIC STREAK FLARE: 17-Tap Specular Horizontal Beam + White-Hot Core (Blue <-> Gold, 1:1 with Photo!)
+                            float th = mix(0.96, 0.74, uAtmosParams.y);
+                            float span = 0.008 + uAtmosParams.z * 0.032;
+                            vec3 wingAcc = vec3(0.0);
+                            vec3 coreAcc = vec3(0.0);
+                            float wingW = 0.0;
+                            float coreW = 0.0;
+                            for (int k = -8; k <= 8; k++) {
                                 float fk = float(k);
                                 vec3 sp = texture2D(sTexture, clamp(uv + vec2(fk * span, 0.0), 0.0, 1.0)).rgb;
-                                float br = smoothstep(th, 0.98, luma(sp));
-                                fAcc += sp * (br * br) * (1.0 - abs(fk) * 0.16);
+                                float br = smoothstep(th, min(0.995, th + 0.14), luma(sp));
+                                float peak = br * br * br;
+                                float wWing = exp(-(fk * fk) / 36.0);
+                                float wCore = exp(-(fk * fk) / 10.0);
+                                wingAcc += sp * peak * wWing;
+                                coreAcc += sp * peak * wCore;
+                                wingW += wWing;
+                                coreW += wCore;
                             }
-                            vec3 fTint = mix(vec3(0.24, 0.82, 1.40), vec3(1.38, 0.86, 0.24), uAtmosParams.w);
-                            vec3 streak = clamp((fAcc / 3.6) * fTint * aInt, 0.0, 0.88);
-                            color = 1.0 - (1.0 - color) * (1.0 - streak);
+                            vec3 fTint = mix(vec3(0.20, 0.78, 1.48), vec3(1.45, 0.94, 0.26), uAtmosParams.w);
+                            vec3 coreTint = mix(fTint, vec3(1.15, 1.15, 1.18), 0.45);
+                            float wingGuard = 1.0 - smoothstep(0.82, 0.99, lum) * 0.48;
+                            vec3 wing = (wingAcc / max(wingW * 0.28, 0.001)) * fTint * wingGuard;
+                            vec3 needle = (coreAcc / max(coreW * 0.26, 0.001)) * coreTint;
+                            vec3 totalFlare = clamp((wing * 1.15 + needle * 0.95) * aInt, 0.0, 0.92);
+                            vec3 screened = 1.0 - (1.0 - color) * (1.0 - totalFlare);
+                            screened = screened / (vec3(1.0) + max(screened - vec3(0.90), vec3(0.0)) * 0.55);
+                            color = clamp(screened, 0.0, 1.0);
                         } else if (uAtmosMode == 3) {
-                            // 3. Neon Rim / Cyber Edge
-                            float nEdge = xdogEdge(uv, 1.45);
-                            float eGlow = clamp((nEdge - mix(0.18, 0.04, uAtmosParams.y)) * 4.2, 0.0, 1.0);
-                            vec3 c1 = mix(vec3(0.05, 0.92, 1.0), vec3(1.0, 0.20, 0.78), uAtmosParams.z);
-                            vec3 c2 = mix(vec3(1.0, 0.18, 0.82), vec3(0.32, 1.0, 0.52), uAtmosParams.z);
-                            vec3 neon = mix(c1, c2, clamp(uv.x * 0.65 + uv.y * 0.35, 0.0, 1.0));
-                            vec3 dimBg = color * mix(1.0, 0.18, uAtmosParams.w * aInt);
-                            color = clamp(dimBg + neon * eGlow * aInt * 1.15, 0.0, 1.0);
+                            // 3. MASTER CYBERPUNK NEON RIM: Smoothed Beard-Safe Contours + Spatial Neon Tube Bloom + Deep Midnight Grade (1:1 with Photo!)
+                            vec2 eStep = uTexelSize * 2.4;
+                            float lTL = luma(smoothSample(clamp(uv + vec2(-eStep.x, -eStep.y), 0.0, 1.0), 1.6));
+                            float lTR = luma(smoothSample(clamp(uv + vec2( eStep.x, -eStep.y), 0.0, 1.0), 1.6));
+                            float lBL = luma(smoothSample(clamp(uv + vec2(-eStep.x,  eStep.y), 0.0, 1.0), 1.6));
+                            float lBR = luma(smoothSample(clamp(uv + vec2( eStep.x,  eStep.y), 0.0, 1.0), 1.6));
+                            float gx = (lTR + lBR) - (lTL + lBL);
+                            float gy = (lBL + lBR) - (lTL + lTR);
+                            float cleanEdge = clamp(sqrt(gx * gx + gy * gy) * 1.65, 0.0, 1.0);
+                            float edgeTh = mix(0.34, 0.12, uAtmosParams.y);
+                            float core = smoothstep(edgeTh, edgeTh + 0.24, cleanEdge);
+                            // Real spatial neon aura around contours (4-direction halo glow)
+                            vec2 hStep = uTexelSize * 6.5;
+                            float hAvg = (
+                                abs(luma(texture2D(sTexture, clamp(uv + vec2(hStep.x, 0.0), 0.0, 1.0)).rgb) - lum) +
+                                abs(luma(texture2D(sTexture, clamp(uv - vec2(hStep.x, 0.0), 0.0, 1.0)).rgb) - lum) +
+                                abs(luma(texture2D(sTexture, clamp(uv + vec2(0.0, hStep.y), 0.0, 1.0)).rgb) - lum) +
+                                abs(luma(texture2D(sTexture, clamp(uv - vec2(0.0, hStep.y), 0.0, 1.0)).rgb) - lum)
+                            ) * 0.52;
+                            float aura = smoothstep(max(0.05, edgeTh * 0.65), edgeTh + 0.28, hAvg);
+                            // Smooth continuous dual-color cyber neon spectrum (matches Photo Capture 1:1!)
+                            float hPhase = uAtmosParams.z * 0.85;
+                            vec3 cA = pow(clamp(vec3(0.5) + 0.5 * cos(6.28318 * (hPhase + vec3(0.55, 0.22, 0.02))), 0.02, 1.0), vec3(0.72));
+                            vec3 cB = pow(clamp(vec3(0.5) + 0.5 * cos(6.28318 * (hPhase + 0.34 + vec3(0.55, 0.22, 0.02))), 0.02, 1.0), vec3(0.72));
+                            vec3 neonCol = mix(cA, cB, clamp(sUv.x * 0.58 + sUv.y * 0.42, 0.0, 1.0));
+                            vec3 hotCoreCol = mix(neonCol, vec3(1.0, 0.98, 1.0), 0.68);
+                            // Deep cyberpunk midnight-indigo backdrop (zero dull grey wall!)
+                            float darkAmt = clamp(uAtmosParams.w * aInt, 0.0, 1.0);
+                            vec3 deepGrade = pow(clamp(color, 0.0, 1.0), vec3(1.0 + darkAmt * 1.45)) * mix(1.0, 0.24, darkAmt);
+                            vec3 backdrop = clamp(deepGrade * mix(vec3(1.0), vec3(0.84, 0.90, 1.12), darkAmt * 0.72) + vec3(0.018, 0.024, 0.068) * darkAmt, 0.0, 1.0);
+                            vec3 spill = neonCol * (aura * 0.82 * aInt);
+                            vec3 litBase = 1.0 - (1.0 - backdrop) * (1.0 - clamp(spill, 0.0, 0.90));
+                            color = clamp(litBase + hotCoreCol * (core * 0.95 * aInt) + neonCol * (aura * 0.24 * aInt), 0.0, 1.0);
                         } else if (uAtmosMode == 4) {
-                            // 4. Prism Glass Refraction
-                            float split = (0.004 + uAtmosParams.y * 0.022) * aInt;
-                            float ang = (uAtmosParams.z - 0.5) * 3.14159;
-                            vec2 dir = vec2(cos(ang), sin(ang)) * split;
-                            float rC = texture2D(sTexture, clamp(uv - dir, 0.0, 1.0)).r;
-                            float bC = texture2D(sTexture, clamp(uv + dir, 0.0, 1.0)).b;
-                            vec3 prism = vec3(rC, color.g, bC);
-                            float specBand = exp(-abs(dot(uv - 0.5, vec2(-sin(ang), cos(ang)))) * 9.0) * uAtmosParams.w * aInt;
-                            vec3 rainbow = vec3(0.5 + 0.5 * sin(uv.x * 18.0), 0.5 + 0.5 * sin(uv.x * 18.0 + 2.1), 0.5 + 0.5 * sin(uv.x * 18.0 + 4.2));
-                            color = clamp(mix(color, prism, aInt) + rainbow * specBand * 0.24, 0.0, 1.0);
+                            // 4. MASTER K9 OPTICAL CRYSTAL PRISM: Center-Safe 5-Band Dispersion + Angled Glass Facet + Bevel Caustics (1:1 with Photo!)
+                            vec2 d = sUv - vec2(0.5, 0.46);
+                            float rad = length(d * vec2(1.05, 1.0));
+                            float edgeZone = smoothstep(0.16, 0.56, rad);
+                            float axisAng = (uAtmosParams.z - 0.5) * 3.14159;
+                            vec2 axisVec = vec2(cos(axisAng), sin(axisAng));
+                            vec2 perpVec = vec2(-axisVec.y, axisVec.x);
+                            vec2 dispDir = mix(uv - vec2(0.5), axisVec * (0.30 + rad * 0.72), 0.52) * ((0.006 + uAtmosParams.y * 0.030) * aInt * (0.12 + edgeZone * 1.38));
+                            float r = texture2D(sTexture, clamp(uv + dispDir * 1.20, 0.0, 1.0)).r;
+                            vec3 sY = texture2D(sTexture, clamp(uv + dispDir * 0.58, 0.0, 1.0)).rgb;
+                            float y = sY.r * 0.38 + sY.g * 0.62;
+                            float g = color.g;
+                            vec3 sC = texture2D(sTexture, clamp(uv - dispDir * 0.58, 0.0, 1.0)).rgb;
+                            float c = sC.g * 0.52 + sC.b * 0.48;
+                            float b = texture2D(sTexture, clamp(uv - dispDir * 1.20, 0.0, 1.0)).b;
+                            vec3 spec = vec3(r * 0.76 + y * 0.24, g * 0.68 + y * 0.16 + c * 0.16, b * 0.76 + c * 0.24);
+                            float facetPos = dot(d, perpVec);
+                            float absFacet = abs(facetPos);
+                            float facetMask = smoothstep(0.20, 0.44, absFacet) * (0.45 + 0.55 * edgeZone);
+                            vec2 refUv = clamp(uv - perpVec * (facetPos * 0.44) + axisVec * 0.055, 0.0, 1.0);
+                            vec2 refSplit = axisVec * ((0.008 + uAtmosParams.y * 0.018) * aInt);
+                            vec3 refCol = vec3(
+                                texture2D(sTexture, clamp(refUv + refSplit, 0.0, 1.0)).r,
+                                texture2D(sTexture, refUv).g,
+                                texture2D(sTexture, clamp(refUv - refSplit, 0.0, 1.0)).b
+                            );
+                            vec3 glassMix = mix(spec, 1.0 - (1.0 - spec) * (1.0 - refCol * 0.48), facetMask * (0.28 + uAtmosParams.w * 0.46) * aInt);
+                            float bevelLine = exp(-pow((absFacet - 0.30) * 11.0, 2.0)) * smoothstep(0.18, 0.46, rad);
+                            float ph = (absFacet - 0.22) * 28.0 + dot(d, axisVec) * 4.0;
+                            vec3 causticRgb = clamp(vec3(0.5) + 0.5 * cos(ph + vec3(0.0, 2.094, 4.188)), 0.0, 1.0);
+                            float brightDrive = 0.42 + 0.58 * luma(refCol);
+                            float wallGuard = 1.0 - smoothstep(0.84, 0.99, lum) * 0.48;
+                            vec3 causticLight = causticRgb * bevelLine * brightDrive * wallGuard * (0.26 + uAtmosParams.w * 0.58) * aInt;
+                            vec3 screened = 1.0 - (1.0 - glassMix) * (1.0 - clamp(causticLight, 0.0, 0.78));
+                            color = mix(color, clamp(screened, 0.0, 1.0), clamp(aInt * 1.05, 0.0, 1.0));
                         } else if (uAtmosMode == 5) {
-                            // 5. Cyber Glitch / Animated Signal Tear
-                            float sliceId = floor(uv.y * 26.0 + floor(uTime * 12.0) * 0.7);
-                            float trigger = step(0.84 - uAtmosParams.z * 0.24, paperHash(vec2(sliceId, floor(uTime * 9.0))));
-                            float tearX = trigger * (paperHash(vec2(sliceId * 3.1, floor(uTime * 15.0))) - 0.5) * 0.08 * uAtmosParams.z * aInt;
-                            float rgbOff = (0.004 + uAtmosParams.y * 0.020) * aInt;
-                            float gR = texture2D(sTexture, clamp(uv + vec2(tearX - rgbOff, 0.0), 0.0, 1.0)).r;
-                            float gG = texture2D(sTexture, clamp(uv + vec2(tearX, 0.0), 0.0, 1.0)).g;
-                            float gB = texture2D(sTexture, clamp(uv + vec2(tearX + rgbOff, 0.0), 0.0, 1.0)).b;
-                            float stat = (paperHash(uv * 420.0 + vec2(uTime * 37.0, uTime * 19.0)) - 0.5) * 0.22 * uAtmosParams.w * aInt;
-                            color = clamp(mix(color, vec3(gR, gG, gB), aInt) + vec3(stat), 0.0, 1.0);
+                            // 5. MASTER CYBERPUNK VHS GLITCH: Upright Multi-Width Signal Tears + Datamosh Blocks + Dynamic RGB Split + CRT Scanlines (1:1 with Photo!)
+                            float rgbAmt = uAtmosParams.y;
+                            float waveAmt = uAtmosParams.z;
+                            float noiseAmt = uAtmosParams.w;
+                            float tStep = floor(uTime * 11.0);
+
+                            // Multi-width horizontal VHS tear bands aligned upright with screen sUv.y
+                            float bandCoarse = floor(sUv.y * 14.0);
+                            float trigCoarse = step(0.84 - waveAmt * 0.24, paperHash(vec2(bandCoarse, tStep * 0.73)));
+                            float tearCoarse = trigCoarse * (paperHash(vec2(bandCoarse * 3.7, tStep + 5.1)) - 0.5) * (0.045 + waveAmt * 0.11) * aInt;
+
+                            float bandFine = floor(sUv.y * 46.0);
+                            float trigFine = step(0.88 - waveAmt * 0.22, paperHash(vec2(bandFine, tStep * 1.17 + 11.3)));
+                            float tearFine = trigFine * (paperHash(vec2(bandFine * 5.3, tStep + 19.7)) - 0.5) * (0.032 + waveAmt * 0.085) * aInt;
+
+                            vec2 blkCell = floor(sUv * vec2(16.0, 30.0));
+                            float trigBlk = step(0.955 - waveAmt * 0.075, paperHash(blkCell + vec2(tStep * 1.9, tStep * 0.6)));
+                            float tearBlk = trigBlk * (paperHash(blkCell * 1.9 + vec2(7.1, tStep)) - 0.5) * (0.045 + waveAmt * 0.075) * aInt;
+
+                            float trackWave = sin(sUv.y * 34.0 + uTime * 7.5) * 0.0032 * waveAmt * aInt;
+                            float totalShiftX = tearCoarse + tearFine + tearBlk + trackWave;
+                            float tornMask = clamp(trigCoarse + trigFine + trigBlk, 0.0, 1.0);
+
+                            float baseRgb = (0.0022 + rgbAmt * 0.0115) * aInt;
+                            float rgbOff = baseRgb * (1.0 + tornMask * 2.35);
+                            float rgbY = baseRgb * 0.18 * (trigFine - trigCoarse);
+                            vec2 gUv = vec2(clamp(uv.x + totalShiftX, 0.0, 1.0), uv.y);
+                            float gR = texture2D(sTexture, clamp(gUv + vec2(rgbOff, rgbY), 0.0, 1.0)).r;
+                            float gG = texture2D(sTexture, gUv).g;
+                            float gB = texture2D(sTexture, clamp(gUv - vec2(rgbOff, -rgbY), 0.0, 1.0)).b;
+                            vec3 glitchCol = vec3(gR, gG, gB);
+
+                            float polarity = step(0.5, paperHash(vec2(bandFine + bandCoarse, tStep + 23.0)));
+                            vec3 cyberTint = mix(vec3(0.06, 0.92, 1.0), vec3(1.0, 0.16, 0.72), polarity);
+                            glitchCol = mix(glitchCol, glitchCol * (0.86 + cyberTint * 0.34) + cyberTint * 0.09, tornMask * (0.30 + rgbAmt * 0.42) * aInt);
+
+                            float scanLine = sin(sUv.y * 520.0) * (0.032 + noiseAmt * 0.055) * aInt;
+                            float snowR = paperHash(floor(sUv * 420.0) + vec2(tStep * 13.0, 1.7)) - 0.5;
+                            float snowG = paperHash(floor(sUv * 420.0) + vec2(tStep * 13.0 + 4.3, 9.1)) - 0.5;
+                            float snowB = paperHash(floor(sUv * 420.0) + vec2(tStep * 13.0 + 8.7, 3.5)) - 0.5;
+                            float snowGain = (0.08 + noiseAmt * 0.28) * (0.65 + tornMask * 1.15) * aInt;
+                            glitchCol = clamp(glitchCol + vec3(snowR, snowG, snowB) * snowGain - vec3(scanLine), 0.0, 1.0);
+                            glitchCol = clamp((glitchCol - 0.5) * (1.0 + 0.14 * aInt) + 0.5, 0.0, 1.0);
+                            color = mix(color, glitchCol, clamp(aInt * 1.05, 0.0, 1.0));
+        """
+
+        private const val FRAGMENT_SHADER_PART4 = """
                         } else if (uAtmosMode == 6) {
-                            // 6. Golden Sunbeams (Volumetric Light Shafts from TOP + Drifting Dust Motes)
-                            vec2 src = vec2(0.10 + uAtmosParams.y * 0.80, -0.06);
-                            vec2 d = sUv - src;
+                            // 6. MASTER GOLDEN-HOUR VOLUMETRIC SUNBEAMS: Static WYSIWYG in Photo Mode / Animated in Video Mode (1:1 with Saved Photo!)
+                            float asp = 0.75;
+                            float natT = (uVideoFlags.x > 0.5) ? (14.5 + uTime) : 14.5;
+                            float animT = (uVideoFlags.x > 0.5) ? uTime : 0.0;
+                            float p1 = uAtmosParams.y;
+                            float p2 = uAtmosParams.z;
+                            float p3 = uAtmosParams.w;
+                            vec2 src = vec2(0.06 + p1 * 0.88, -0.10);
+                            vec2 d = (sUv - src) * vec2(asp, 1.0);
                             float ang = atan(d.y, d.x);
                             float dist = length(d);
-                            float ray1 = pow(0.5 + 0.5 * sin(ang * 13.0 + uTime * 0.32), 4.0);
-                            float ray2 = pow(0.5 + 0.5 * sin(ang * 21.0 - uTime * 0.24 + 1.4), 5.0);
-                            float beam = (ray1 * 0.65 + ray2 * 0.45) * exp(-dist * 1.45);
-                            float orb = exp(-dist * 3.2) * 0.48;
-                            vec2 dustUv = sUv * 12.0 + vec2(uTime * 0.08, -uTime * 0.12);
-                            vec2 dustCell = fract(dustUv) - 0.5;
-                            float dustId = paperHash(floor(dustUv));
-                            float dust = smoothstep(0.11, 0.01, length(dustCell)) * step(0.84, dustId) * uAtmosParams.w * 0.65;
-                            vec3 sunHue = mix(vec3(1.0, 0.95, 0.82), vec3(1.0, 0.72, 0.24), uAtmosParams.z);
-                            vec3 shafts = sunHue * (beam * 0.52 + orb * 0.38 + dust) * aInt;
-                            color = 1.0 - (1.0 - color) * (1.0 - clamp(shafts, 0.0, 0.82));
+
+                            float r1 = pow(0.5 + 0.5 * sin(ang * 10.5 + 0.4 + animT * 0.14), 3.2);
+                            float r2 = pow(0.5 + 0.5 * sin(ang * 19.0 - 1.3 - animT * 0.11), 4.5);
+                            float r3 = pow(0.5 + 0.5 * sin(ang * 31.0 + 2.1 + animT * 0.08), 5.5);
+                            float hazeTurb = 0.72 + 0.28 * nValue(vec2(ang * 5.0, dist * 3.4 - natT * 0.12));
+                            float rayMask = clamp((r1 * 0.58 + r2 * 0.46 + r3 * 0.32) * hazeTurb, 0.0, 1.25);
+                            float beamFalloff = exp(-dist * 1.18) * smoothstep(0.0, 0.12, dist);
+                            float shafts = rayMask * beamFalloff;
+                            float solarCore = exp(-dist * 2.55) * 0.62;
+                            float softAura = exp(-dist * 1.35) * 0.24;
+
+                            float gapShade = (1.0 - clamp(shafts * 1.15 + solarCore, 0.0, 1.0));
+                            vec3 coolShadow = mix(vec3(1.0), vec3(0.84, 0.87, 0.94), gapShade * 0.36 * aInt);
+                            vec3 litBase = color * coolShadow;
+
+                            vec3 warmTint = mix(vec3(1.0, 0.94, 0.80), vec3(1.0, 0.68, 0.18), p2);
+                            vec3 beamCoreCol = mix(warmTint, vec3(1.0, 0.98, 0.90), 0.32);
+
+                            float glazeAmt = clamp((shafts * 0.58 + softAura * 0.42) * aInt, 0.0, 0.68);
+                            vec3 glazed = mix(litBase, litBase * mix(vec3(1.0), warmTint * 1.14, 0.78) + warmTint * 0.14, glazeAmt);
+                            vec3 lightAdd = (beamCoreCol * shafts * 0.62 + warmTint * solarCore * 0.54) * aInt;
+                            vec3 outC = 1.0 - (1.0 - glazed) * (1.0 - clamp(lightAdd, 0.0, 0.84));
+
+                            if (p3 > 0.01) {
+                                vec2 mUv1 = vec2(sUv.x * asp, sUv.y) * 9.5 + vec2(natT * 0.06, -natT * 0.09);
+                                vec2 mc1 = floor(mUv1);
+                                vec2 mf1 = fract(mUv1);
+                                vec2 j1 = nHash2(mc1 + vec2(4.1, 9.7));
+                                float d1 = length(mf1 - (0.18 + j1 * 0.64));
+                                float rSz1 = 0.055 + j1.x * 0.095;
+                                float mote1 = smoothstep(rSz1, rSz1 * 0.18, d1) * step(0.96 - p3 * 0.44, paperHash(mc1 + vec2(17.3, 2.9)));
+
+                                vec2 mUv2 = vec2(sUv.x * asp, sUv.y) * 19.0 + vec2(-natT * 0.04, -natT * 0.14);
+                                vec2 mc2 = floor(mUv2);
+                                vec2 mf2 = fract(mUv2);
+                                vec2 j2 = nHash2(mc2 + vec2(23.7, 5.3));
+                                float d2 = length(mf2 - (0.16 + j2 * 0.68));
+                                float rSz2 = 0.045 + j2.y * 0.065;
+                                float mote2 = smoothstep(rSz2, rSz2 * 0.15, d2) * step(0.97 - p3 * 0.42, paperHash(mc2 + vec2(8.1, 31.4)));
+
+                                float beamBoost = 0.52 + clamp(shafts * 1.65 + solarCore, 0.0, 1.15);
+                                float dustGain = clamp(0.42 + p3 * 0.68, 0.0, 1.0);
+                                float dustGlow = (mote1 * 0.72 + mote2 * 0.58) * dustGain * beamBoost * aInt;
+                                vec3 dustCol = mix(warmTint, vec3(1.0, 0.98, 0.86), 0.55);
+                                outC = 1.0 - (1.0 - outC) * (1.0 - clamp(dustCol * dustGlow, 0.0, 0.86));
+                                outC = mix(outC, clamp(outC + dustCol * 0.24, 0.0, 1.0), clamp(dustGlow * 0.55, 0.0, 0.6));
+                            }
+                            outC = outC / (vec3(1.0) + max(outC - vec3(0.90), vec3(0.0)) * 0.55);
+                            color = clamp(outC, 0.0, 1.0);
                         } else if (uAtmosMode == 7) {
-                            // 7. Rain & Shimmering Lens Drops (2 parallax vertical rain layers + bokeh glass drops)
-                            float slant = (uAtmosParams.z - 0.5) * 0.65;
-                            float dens = 16.0 + uAtmosParams.y * 26.0 * uVideoFlags.y;
-                            vec2 rUv1 = vec2(sUv.x - sUv.y * slant, sUv.y) * vec2(dens, dens * 0.20) - vec2(0.0, uTime * 4.6);
-                            vec2 c1 = fract(rUv1);
-                            float h1 = paperHash(floor(rUv1));
-                            float streak1 = smoothstep(0.12, 0.02, abs(c1.x - 0.5)) * smoothstep(0.0, 0.35, c1.y) * (1.0 - smoothstep(0.65, 1.0, c1.y)) * step(0.52, h1);
-                            vec2 rUv2 = vec2(sUv.x - sUv.y * slant, sUv.y) * vec2(dens * 0.65, dens * 0.14) - vec2(0.0, uTime * 3.1);
-                            vec2 c2 = fract(rUv2);
-                            float h2 = paperHash(floor(rUv2) + vec2(19.3, 7.7));
-                            float streak2 = smoothstep(0.16, 0.03, abs(c2.x - 0.5)) * smoothstep(0.0, 0.4, c2.y) * (1.0 - smoothstep(0.7, 1.0, c2.y)) * step(0.62, h2);
-                            vec2 dUv = sUv * vec2(7.0, 11.0) - vec2(0.0, uTime * 0.18);
-                            vec2 dc = fract(dUv) - 0.5;
-                            float dh = paperHash(floor(dUv) + vec2(7.1, 3.3));
-                            float lensDrop = smoothstep(0.24, 0.14, length(dc)) * step(0.74, dh) * uAtmosParams.w;
-                            float rainMask = (streak1 * 0.44 + streak2 * 0.32 + lensDrop * 0.28) * aInt;
-                            color = clamp(color + vec3(0.78, 0.90, 1.0) * rainMask, 0.0, 1.0);
+                            // 7. MASTER CINEMA MONSOON RAIN: Static WYSIWYG in Photo Mode / Falling in Video Mode + In-Place Count Control (1:1 with Photo!)
+                            float asp = 0.75;
+                            float natT = (uVideoFlags.x > 0.5) ? (14.5 + uTime) : 14.5;
+                            float faceClear = smoothstep(0.11, 0.34, length((sUv - vec2(0.5, 0.44)) * vec2(1.15, 0.95)));
+                            float p1 = uAtmosParams.y;
+                            float p2 = uAtmosParams.z;
+                            float p3 = uAtmosParams.w;
+                            float slant = (p2 - 0.5) * 0.62;
+
+                            float dropRim = 0.0;
+                            float dropSpec = 0.0;
+                            float dropShade = 0.0;
+                            vec3 baseCol = color;
+                            if (p3 > 0.01) {
+                                vec2 dGrid = vec2(sUv.x * asp, sUv.y) * vec2(5.2, 5.2) + vec2(0.0, -natT * 0.05);
+                                vec2 dCell = floor(dGrid);
+                                vec2 dF = fract(dGrid);
+                                vec2 dj = nHash2(dCell + vec2(7.3, 14.9));
+                                float dActive = step(0.97 - p3 * 0.52, paperHash(dCell + vec2(3.1, 29.4)));
+                                vec2 dCenter = 0.22 + dj * 0.56;
+                                vec2 dp = dF - dCenter;
+                                float tearY = dp.y * (dp.y < 0.0 ? 1.18 : 0.86);
+                                float dRad = 0.10 + dj.x * 0.11;
+                                float dDist = length(vec2(dp.x, tearY));
+                                float inDrop = smoothstep(dRad, dRad * 0.72, dDist) * dActive * (0.28 + 0.72 * faceClear);
+                                if (inDrop > 0.01) {
+                                    vec2 refrOff = -(dp / max(dRad, 0.01)) * 0.024 * inDrop * aInt;
+                                    vec3 refrCol = texture2D(sTexture, clamp(uv + refrOff, 0.0, 1.0)).rgb;
+                                    baseCol = mix(baseCol, refrCol * 1.06, inDrop * clamp(0.85 * aInt, 0.0, 0.95));
+                                    dropSpec = smoothstep(dRad * 0.44, dRad * 0.08, length(dp - vec2(-dRad * 0.28, -dRad * 0.30))) * inDrop;
+                                    dropRim = smoothstep(dRad * 0.62, dRad * 0.94, dDist) * inDrop * smoothstep(-dRad, dRad * 0.5, dp.y);
+                                    dropShade = smoothstep(dRad * 0.74, dRad * 1.02, dDist) * (1.0 - smoothstep(dRad * 0.96, dRad * 1.12, dDist)) * dActive * (0.28 + 0.72 * faceClear);
+                                }
+                            }
+
+                            float bLum = luma(baseCol);
+                            vec3 overcast = mix(vec3(bLum), baseCol, 0.84) * vec3(0.89, 0.94, 1.03);
+                            overcast = clamp((overcast - 0.5) * 1.08 + 0.48, 0.0, 1.0);
+                            vec3 rainBase = mix(baseCol, overcast, 0.34 * aInt);
+
+                            float streakVal = 0.0;
+                            if (p1 > 0.01) {
+                                vec2 rUv1 = vec2((sUv.x - sUv.y * slant) * asp, sUv.y) * vec2(22.0, 4.8) - vec2(0.0, natT * 4.4);
+                                vec2 rc1 = floor(rUv1);
+                                vec2 rf1 = fract(rUv1);
+                                vec2 rj1 = nHash2(rc1 + vec2(2.7, 11.3));
+                                float x1 = abs(rf1.x - (0.18 + rj1.x * 0.64));
+                                float len1 = smoothstep(0.05, 0.34, rf1.y) * (1.0 - smoothstep(0.68, 0.96, rf1.y));
+                                float s1 = smoothstep(0.085, 0.014, x1) * len1 * step(0.98 - p1 * 0.62, paperHash(rc1 + vec2(15.1, 3.7)));
+
+                                vec2 rUv2 = vec2((sUv.x - sUv.y * slant) * asp, sUv.y) * vec2(33.0, 6.8) - vec2(0.0, natT * 3.1);
+                                vec2 rc2 = floor(rUv2);
+                                vec2 rf2 = fract(rUv2);
+                                vec2 rj2 = nHash2(rc2 + vec2(19.3, 7.7));
+                                float x2 = abs(rf2.x - (0.16 + rj2.x * 0.68));
+                                float len2 = smoothstep(0.08, 0.38, rf2.y) * (1.0 - smoothstep(0.66, 0.94, rf2.y));
+                                float s2 = smoothstep(0.095, 0.018, x2) * len2 * step(0.98 - p1 * 0.58, paperHash(rc2 + vec2(27.9, 9.1)));
+
+                                vec2 rUv3 = vec2((sUv.x - sUv.y * slant) * asp, sUv.y) * vec2(48.0, 9.6) - vec2(0.0, natT * 2.1);
+                                vec2 rc3 = floor(rUv3);
+                                vec2 rf3 = fract(rUv3);
+                                vec2 rj3 = nHash2(rc3 + vec2(41.2, 5.4));
+                                float x3 = abs(rf3.x - (0.15 + rj3.x * 0.70));
+                                float s3 = smoothstep(0.11, 0.025, x3) * smoothstep(0.10, 0.45, rf3.y) * (1.0 - smoothstep(0.62, 0.92, rf3.y)) * step(0.98 - p1 * 0.54, paperHash(rc3 + vec2(8.3, 37.1)));
+
+                                streakVal = clamp((s1 * 0.72 + s2 * 0.46 + s3 * 0.26) * aInt, 0.0, 0.95);
+                            }
+                            vec3 streakCol = vec3(0.84, 0.93, 1.0);
+                            vec3 outR = mix(rainBase, vec3(0.92, 0.97, 1.0), streakVal * 0.56) + streakCol * (streakVal * 0.34);
+                            outR = outR * (1.0 - dropShade * 0.26 * aInt) + vec3(0.95, 0.99, 1.0) * (dropSpec * 0.74 + dropRim * 0.30) * aInt;
+                            color = clamp(outR, 0.0, 1.0);
                         } else if (uAtmosMode == 8) {
-                            // 8. Soft Snowfall (2 drifting vertical parallax bokeh flake layers)
-                            float drift = (uAtmosParams.w - 0.5) * 0.85;
-                            float dens = 9.0 + uAtmosParams.z * 16.0 * uVideoFlags.y;
-                            float radius = 0.07 + uAtmosParams.y * 0.16;
-                            vec2 sUv1 = sUv * dens + vec2(sin(uTime * 0.9 + sUv.y * 4.0) * 0.35 - uTime * drift, -uTime * 1.15);
-                            vec2 sc1 = fract(sUv1) - 0.5;
-                            float sh1 = paperHash(floor(sUv1));
-                            float f1 = smoothstep(radius, radius * 0.22, length(sc1)) * step(0.62, sh1);
-                            vec2 sUv2 = sUv * (dens * 0.58) + vec2(cos(uTime * 0.7 + sUv.y * 3.0) * 0.28 - uTime * drift * 0.6, -uTime * 0.72);
-                            vec2 sc2 = fract(sUv2) - 0.5;
-                            float sh2 = paperHash(floor(sUv2) + vec2(31.7, 11.1));
-                            float f2 = smoothstep(radius * 1.35, radius * 0.30, length(sc2)) * step(0.74, sh2);
-                            float snow = (f1 * 0.65 + f2 * 0.48) * aInt;
-                            color = clamp(color + vec3(0.95, 0.98, 1.0) * snow, 0.0, 1.0);
+                            // 8. MASTER 3-DEPTH OPTICAL BOKEH SNOWFALL: Static WYSIWYG in Photo Mode / Drifting in Video Mode + In-Place Count Control (1:1 with Photo!)
+                            float asp = 0.75;
+                            float natT = (uVideoFlags.x > 0.5) ? (14.5 + uTime) : 14.5;
+                            float animT = (uVideoFlags.x > 0.5) ? uTime : 0.0;
+                            float faceClear = smoothstep(0.11, 0.34, length((sUv - vec2(0.5, 0.44)) * vec2(1.15, 0.95)));
+                            float p1 = uAtmosParams.y;
+                            float p2 = uAtmosParams.z;
+                            float p3 = uAtmosParams.w;
+                            float drift = (p3 - 0.5) * 0.85;
+                            float sz = 0.055 + p1 * 0.135;
+
+                            vec3 winterBase = mix(color, color * vec3(0.91, 0.95, 1.02) * 0.94, 0.24 * aInt);
+
+                            float flk1 = 0.0;
+                            float rim1 = 0.0;
+                            float flk2 = 0.0;
+                            float flk3 = 0.0;
+                            if (p2 > 0.01) {
+                                vec2 pUv1 = vec2((sUv.x - sUv.y * drift * 0.35) * asp, sUv.y) * 5.2 + vec2(sin(sUv.y * 3.2 + natT * 0.7) * 0.20 - animT * drift * 0.75, -natT * 0.85);
+                                vec2 c1 = floor(pUv1);
+                                vec2 f1 = fract(pUv1);
+                                vec2 j1 = nHash2(c1 + vec2(11.7, 3.3));
+                                float r1 = sz * (1.10 + j1.y * 0.65);
+                                float d1 = length(f1 - (0.20 + j1 * 0.60));
+                                float h1 = step(0.97 - p2 * 0.48, paperHash(c1 + vec2(21.1, 6.7))) * (0.18 + 0.82 * faceClear);
+                                flk1 = smoothstep(r1 * 1.18, r1 * 0.28, d1) * h1;
+                                rim1 = smoothstep(r1 * 1.24, r1 * 0.88, d1) * (1.0 - smoothstep(r1 * 0.90, r1 * 0.45, d1)) * h1;
+
+                                vec2 pUv2 = vec2((sUv.x - sUv.y * drift * 0.28) * asp, sUv.y) * 11.5 + vec2(cos(sUv.y * 4.5 + natT * 0.9) * 0.22 - animT * drift, -natT * 1.18);
+                                vec2 c2 = floor(pUv2);
+                                vec2 f2 = fract(pUv2);
+                                vec2 j2 = nHash2(c2 + vec2(31.7, 17.1));
+                                float r2 = sz * (0.60 + j2.x * 0.48);
+                                float d2 = length(f2 - (0.18 + j2 * 0.64));
+                                flk2 = smoothstep(r2, r2 * 0.22, d2) * step(0.96 - p2 * 0.56, paperHash(c2 + vec2(5.9, 29.3)));
+
+                                vec2 pUv3 = vec2((sUv.x - sUv.y * drift * 0.20) * asp, sUv.y) * 21.5 + vec2(sin(sUv.y * 6.0 - natT * 0.6) * 0.18 - animT * drift * 0.55, -natT * 0.68);
+                                vec2 c3 = floor(pUv3);
+                                vec2 f3 = fract(pUv3);
+                                vec2 j3 = nHash2(c3 + vec2(47.3, 12.9));
+                                float r3 = sz * (0.38 + j3.y * 0.34);
+                                float d3 = length(f3 - (0.16 + j3 * 0.68));
+                                flk3 = smoothstep(r3, r3 * 0.20, d3) * step(0.96 - p2 * 0.58, paperHash(c3 + vec2(13.7, 41.1)));
+                            }
+
+                            float snowAlpha = clamp((flk1 * 0.72 + flk2 * 0.88 + flk3 * 0.54) * aInt, 0.0, 0.96);
+                            vec3 snowCol = vec3(0.97, 0.99, 1.0);
+                            vec3 outS = winterBase * (1.0 - rim1 * 0.14 * aInt);
+                            outS = mix(outS, snowCol, snowAlpha * 0.78) + snowCol * (snowAlpha * 0.24);
+                            color = clamp(outS, 0.0, 1.0);
                         } else if (uAtmosMode == 9) {
-                            // 9. Dream Mist / Rolling Low Fog (rises softly from BOTTOM of frame)
-                            float fogTop = 1.0 - clamp(uAtmosParams.y * 0.92, 0.08, 0.92);
-                            float soft = 0.16 + uAtmosParams.z * 0.45;
-                            float wisp = 0.5 + 0.5 * sin(sUv.x * 5.2 + uTime * 0.42 + sin(sUv.y * 6.0 - uTime * 0.25));
-                            float hMask = smoothstep(fogTop - soft, fogTop + soft * 0.65, sUv.y);
-                            float fog = hMask * (0.58 + 0.42 * wisp) * aInt * 0.72;
-                            vec3 fogHue = mix(vec3(0.84, 0.91, 0.98), vec3(1.0, 0.91, 0.76), uAtmosParams.w);
-                            color = mix(color, fogHue, clamp(fog, 0.0, 0.78));
+                            // 9. MASTER VOLUMETRIC ROLLING FBM MIST: Static WYSIWYG in Photo Mode / Rolling in Video Mode (1:1 with Photo!)
+                            float asp = 0.75;
+                            float natT = (uVideoFlags.x > 0.5) ? (14.5 + uTime) : 14.5;
+                            float p1 = uAtmosParams.y;
+                            float p2 = uAtmosParams.z;
+                            float p3 = uAtmosParams.w;
+                            float fogLine = 1.0 - clamp(0.14 + p1 * 0.78, 0.14, 0.92);
+                            float softSpan = 0.14 + p2 * 0.42;
+
+                            float cloudA = nFbm(vec2(sUv.x * asp * 2.6 + natT * 0.07, sUv.y * 3.1 - natT * 0.03));
+                            float cloudB = nFbm(vec2(sUv.x * asp * 4.8 - natT * 0.05 + cloudA * 0.8, sUv.y * 5.2 + natT * 0.02));
+                            float billow = clamp(cloudA * 0.62 + cloudB * 0.38, 0.0, 1.0);
+
+                            float organicTop = fogLine + (billow - 0.5) * (0.20 + p2 * 0.24);
+                            float heightMask = smoothstep(organicTop - softSpan, organicTop + softSpan * 0.72, sUv.y);
+                            float upperWisp = smoothstep(organicTop - softSpan * 1.55, organicTop + 0.04, sUv.y) * smoothstep(0.46, 0.86, billow) * 0.38;
+                            float fogDensity = clamp((heightMask * (0.52 + 0.58 * billow) + upperWisp) * aInt * (0.64 + p2 * 0.36), 0.0, 0.90);
+
+                            vec3 fogBase = mix(vec3(0.76, 0.85, 0.95), vec3(0.99, 0.88, 0.70), p3);
+                            vec3 fogHighlight = mix(vec3(0.92, 0.96, 1.0), vec3(1.0, 0.95, 0.84), p3);
+                            vec3 fogShade = mix(vec3(0.48, 0.58, 0.72), vec3(0.74, 0.60, 0.46), p3);
+
+                            vec3 mistyScene = mix(color, color * mix(vec3(0.86, 0.90, 0.96), vec3(0.96, 0.91, 0.84), p3), aInt * 0.28);
+                            vec3 cloudCol = mix(fogShade, mix(fogBase, fogHighlight, smoothstep(0.32, 0.78, billow)), 0.78);
+                            float crestGlow = exp(-pow((sUv.y - organicTop) * 5.5, 2.0)) * billow * 0.24 * aInt;
+                            vec3 outM = mix(mistyScene, cloudCol, fogDensity);
+                            outM = 1.0 - (1.0 - outM) * (1.0 - clamp(fogHighlight * crestGlow, 0.0, 0.45));
+                            color = clamp(outM, 0.0, 1.0);
                         } else if (uAtmosMode == 10) {
-                            // 10. Fireflies & Drifting Rose Petals
-                            float dens = 6.0 + uAtmosParams.y * 10.0 * uVideoFlags.y;
-                            float rad = 0.08 + uAtmosParams.z * 0.18;
-                            vec2 pUv = sUv * dens + vec2(sin(uTime * 0.6 + sUv.y * 5.0) * 0.35, cos(uTime * 0.5 + sUv.x * 4.0) * 0.30 + uTime * 0.22);
-                            vec2 pc = fract(pUv) - 0.5;
-                            float ph = paperHash(floor(pUv) + vec2(11.4, 5.9));
-                            float pulse = 0.55 + 0.45 * sin(uTime * 3.0 + ph * 18.0);
-                            float orb = smoothstep(rad, rad * 0.12, length(pc)) * step(0.68, ph) * pulse;
-                            vec3 orbCol = mix(vec3(1.0, 0.88, 0.32), vec3(1.0, 0.48, 0.68), uAtmosParams.w);
-                            color = 1.0 - (1.0 - color) * (1.0 - clamp(orbCol * orb * aInt * 0.88, 0.0, 0.86));
+                            // 10. MASTER BIOLUMINESCENT FIREFLIES & ROSE PETALS: Static WYSIWYG in Photo Mode / Animated in Video Mode + In-Place Count Control (1:1 with Photo!)
+                            float asp = 0.75;
+                            float natT = (uVideoFlags.x > 0.5) ? (14.5 + uTime) : 14.5;
+                            float faceClear = smoothstep(0.11, 0.34, length((sUv - vec2(0.5, 0.44)) * vec2(1.15, 0.95)));
+                            float p1 = uAtmosParams.y;
+                            float p2 = uAtmosParams.z;
+                            float p3 = uAtmosParams.w;
+                            float orbRad = 0.065 + p2 * 0.135;
+                            float petalBlend = clamp(p3, 0.0, 1.0);
+
+                            vec3 twiTint = mix(vec3(0.86, 0.90, 1.02), vec3(0.98, 0.90, 0.95), petalBlend);
+                            vec3 baseF = mix(color, pow(clamp(color, 0.0, 1.0), vec3(1.12)) * twiTint, 0.26 * aInt);
+
+                            vec3 glowAcc = vec3(0.0);
+                            vec3 petalColAcc = vec3(0.0);
+                            float petalMaskAcc = 0.0;
+
+                            if (p1 > 0.01) {
+                                vec2 g1 = vec2(sUv.x * asp, sUv.y) * 5.4 + vec2(sin(natT * 0.38 + sUv.y * 2.8) * 0.26, cos(natT * 0.32 + sUv.x * 2.4) * 0.22 - natT * 0.14);
+                                vec2 c1 = floor(g1);
+                                vec2 f1 = fract(g1);
+                                vec2 j1 = nHash2(c1 + vec2(9.1, 17.3));
+                                float id1 = paperHash(c1 + vec2(3.7, 25.1));
+                                float active1 = step(0.96 - p1 * 0.54, id1);
+                                vec2 pos1 = 0.22 + j1 * 0.56 + vec2(sin(natT * 1.1 + id1 * 18.0), cos(natT * 0.9 + id1 * 14.0)) * 0.08;
+                                vec2 dp1 = f1 - pos1;
+                                float pulse1 = (uVideoFlags.x > 0.5) ? (0.58 + 0.42 * sin(natT * 2.4 + id1 * 24.0)) : (0.80 + 0.20 * sin(natT * 2.4 + id1 * 24.0));
+                                float isPetal1 = step(1.0 - petalBlend, fract(id1 * 7.13));
+                                float fgKeep = 0.22 + 0.78 * faceClear;
+
+                                if (active1 > 0.5) {
+                                    if (isPetal1 < 0.5) {
+                                        float d1 = length(dp1);
+                                        float core1 = smoothstep(orbRad * 0.42, 0.0, d1);
+                                        float inner1 = smoothstep(orbRad * 1.05, orbRad * 0.10, d1);
+                                        float halo1 = exp(-d1 / max(orbRad * 0.95, 0.01)) * 0.55;
+                                        vec3 ffCol = vec3(1.0, 0.98, 0.86) * core1 * 0.95 + vec3(1.0, 0.82, 0.22) * inner1 * 0.80 + vec3(0.98, 0.62, 0.10) * halo1;
+                                        glowAcc += ffCol * pulse1 * fgKeep;
+                                    } else {
+                                        float rot1 = id1 * 6.283 + natT * 0.7;
+                                        float cs1 = cos(rot1); float sn1 = sin(rot1);
+                                        vec2 rp1 = vec2(dp1.x * cs1 - dp1.y * sn1, dp1.x * sn1 + dp1.y * cs1);
+                                        float pSz1 = orbRad * (1.20 + j1.y * 0.58);
+                                        float curveY = rp1.y - (rp1.x * rp1.x) / max(pSz1 * 2.4, 0.01);
+                                        float pDist = length(vec2(rp1.x / max(pSz1 * 1.15, 0.01), curveY / max(pSz1 * 0.68, 0.01)));
+                                        float pMask = smoothstep(1.0, 0.74, pDist) * fgKeep;
+                                        float pShade = clamp(0.55 + 0.45 * (rp1.y / max(pSz1, 0.01)), 0.0, 1.0);
+                                        vec3 roseCol = mix(vec3(0.86, 0.16, 0.42), vec3(1.0, 0.76, 0.86), pShade);
+                                        petalColAcc = mix(petalColAcc, roseCol, pMask);
+                                        petalMaskAcc = max(petalMaskAcc, pMask * 0.92);
+                                        glowAcc += vec3(1.0, 0.45, 0.68) * smoothstep(1.6, 0.4, pDist) * 0.22 * fgKeep;
+                                    }
+                                }
+
+                                vec2 g2 = vec2(sUv.x * asp, sUv.y) * 10.8 + vec2(cos(natT * 0.45 + sUv.y * 3.8) * 0.22, sin(natT * 0.40 + sUv.x * 3.2) * 0.20 - natT * 0.20);
+                                vec2 c2 = floor(g2);
+                                vec2 f2 = fract(g2);
+                                vec2 j2 = nHash2(c2 + vec2(27.4, 5.9));
+                                float id2 = paperHash(c2 + vec2(14.9, 39.2));
+                                float active2 = step(0.96 - p1 * 0.58, id2);
+                                vec2 pos2 = 0.20 + j2 * 0.60 + vec2(cos(natT * 1.3 + id2 * 22.0), sin(natT * 1.1 + id2 * 16.0)) * 0.07;
+                                vec2 dp2 = f2 - pos2;
+                                float pulse2 = (uVideoFlags.x > 0.5) ? (0.55 + 0.45 * sin(natT * 3.1 + id2 * 31.0)) : (0.80 + 0.20 * sin(natT * 3.1 + id2 * 31.0));
+                                float isPetal2 = step(1.0 - petalBlend, fract(id2 * 5.79));
+
+                                if (active2 > 0.5) {
+                                    if (isPetal2 < 0.5) {
+                                        float d2 = length(dp2);
+                                        float r2 = orbRad * 0.78;
+                                        float core2 = smoothstep(r2 * 0.45, 0.0, d2);
+                                        float inner2 = smoothstep(r2 * 1.10, r2 * 0.10, d2);
+                                        float halo2 = exp(-d2 / max(r2 * 0.90, 0.01)) * 0.48;
+                                        vec3 ffCol2 = vec3(1.0, 0.99, 0.88) * core2 * 0.90 + vec3(0.98, 0.88, 0.28) * inner2 * 0.72 + vec3(0.92, 0.68, 0.12) * halo2;
+                                        glowAcc += ffCol2 * pulse2;
+                                    } else {
+                                        float rot2 = id2 * 6.283 - natT * 0.9;
+                                        float cs2 = cos(rot2); float sn2 = sin(rot2);
+                                        vec2 rp2 = vec2(dp2.x * cs2 - dp2.y * sn2, dp2.x * sn2 + dp2.y * cs2);
+                                        float pSz2 = orbRad * (0.95 + j2.x * 0.45);
+                                        float curveY2 = rp2.y - (rp2.x * rp2.x) / max(pSz2 * 2.4, 0.01);
+                                        float pDist2 = length(vec2(rp2.x / max(pSz2 * 1.12, 0.01), curveY2 / max(pSz2 * 0.66, 0.01)));
+                                        float pMask2 = smoothstep(1.0, 0.72, pDist2);
+                                        float pShade2 = clamp(0.55 + 0.45 * (rp2.y / max(pSz2, 0.01)), 0.0, 1.0);
+                                        vec3 roseCol2 = mix(vec3(0.90, 0.22, 0.48), vec3(1.0, 0.82, 0.90), pShade2);
+                                        petalColAcc = mix(petalColAcc, roseCol2, pMask2 * (1.0 - petalMaskAcc * 0.5));
+                                        petalMaskAcc = max(petalMaskAcc, pMask2 * 0.85);
+                                        glowAcc += vec3(1.0, 0.50, 0.72) * smoothstep(1.5, 0.4, pDist2) * 0.18;
+                                    }
+                                }
+                            }
+
+                            vec3 outF = mix(baseF, petalColAcc, petalMaskAcc * aInt);
+                            vec3 scaledGlow = clamp(glowAcc * aInt * 0.95, 0.0, 0.94);
+                            outF = 1.0 - (1.0 - outF) * (1.0 - scaledGlow);
+                            outF = clamp(outF + glowAcc * aInt * 0.24, 0.0, 1.0);
+                            color = outF;
                         }
                     }
                 }
 
                 // =========================================================================
-                // SLOT 3: FACE / BEAUTY LAYER (1..4 SKIN-MASKED NATURAL RETOUCH & MAKEUP)
+                // SLOT 3: FACE / BEAUTY LAYER (1..4 PRO STUDIO PORTRAIT — 1:1 MATCHED WITH SAVED PHOTO)
                 // =========================================================================
                 if (uBaseFlags.w < 0.5 && uBeautyMode > 0) {
                     float bLum = luma(color);
-                    float skinMask = smoothstep(0.02, 0.18, color.r - color.b) *
-                                     smoothstep(-0.02, 0.13, color.r - color.g) *
-                                     smoothstep(0.16, 0.36, bLum) *
-                                     (1.0 - smoothstep(0.80, 0.96, bLum));
+                    float sm = beautySkinMask(color);
                     if (uBeautyMode == 1) {
-                        // 1. Natural Skin Soft (Edge-preserving 5-tap bilateral on skin + crisp non-skin eyes)
-                        vec2 bs = uTexelSize * (1.8 + uBeautyParams.x * 2.2);
-                        vec3 s1 = texture2D(sTexture, clamp(uv + vec2(-bs.x, 0.0), 0.0, 1.0)).rgb;
-                        vec3 s2 = texture2D(sTexture, clamp(uv + vec2( bs.x, 0.0), 0.0, 1.0)).rgb;
-                        vec3 s3 = texture2D(sTexture, clamp(uv + vec2(0.0, -bs.y), 0.0, 1.0)).rgb;
-                        vec3 s4 = texture2D(sTexture, clamp(uv + vec2(0.0,  bs.y), 0.0, 1.0)).rgb;
-                        vec3 avg4 = (s1 + s2 + s3 + s4) * 0.25;
-                        float edgePres = exp(-length(color - avg4) * 14.0);
-                        vec3 softSkin = mix(color, avg4, uBeautyParams.x * 0.72 * skinMask * edgePres);
-                        vec3 evenTone = mix(softSkin, softSkin * vec3(1.02, 1.01, 0.99) + vec3(0.025), uBeautyParams.y * 0.35 * skinMask);
-                        vec3 softLit = evenTone + vec3(0.04, 0.035, 0.03) * uBeautyParams.z * skinMask;
-                        vec3 eyeCrisp = clamp(softLit + (color - avg4) * uBeautyParams.w * 0.55 * (1.0 - skinMask), 0.0, 1.0);
-                        color = eyeCrisp;
+                        // 1. STUDIO SKIN SOFT (12-Tap Frequency-Separation Smooth + Neutral Even Tone + Soft Light + Eye/Lash Crisp)
+                        float pSmooth = uBeautyParams.x;
+                        float pTone   = uBeautyParams.y;
+                        float pSoft   = uBeautyParams.z;
+                        float pCrisp  = uBeautyParams.w;
+                        vec3 rawC = texture2D(sTexture, uv).rgb;
+                        vec3 bDelta = beautyBilateralDelta(uv, rawC, 1.0 + pSmooth * 0.90, 0.080 + pSmooth * 0.060);
+                        vec3 smoothC = clamp(color + bDelta, 0.0, 1.0);
+                        vec3 highFreq = color - smoothC;
+                        vec3 microPore = clamp(highFreq, vec3(-0.016), vec3(0.016));
+                        vec3 c = mix(color, clamp(smoothC + microPore * 0.24, 0.0, 1.0), sm * pSmooth * 0.86);
+                        if (pTone > 0.005) {
+                            float redEx = max(0.0, (c.r - c.g) - 0.140);
+                            c.r = max(0.0, c.r - redEx * pTone * 0.28 * sm);
+                            float cLum = luma(c);
+                            float evenL = mix(cLum, luma(smoothC), pTone * 0.30 * sm);
+                            c *= evenL / max(cLum, 0.001);
+                            float skinMid = 4.0 * cLum * (1.0 - cLum);
+                            c += vec3(0.030, 0.028, 0.023) * skinMid * pTone * sm;
+                        }
+                        if (pSoft > 0.005) {
+                            float cLum2 = luma(c);
+                            vec3 silk = (1.0 - c) * c * vec3(0.18, 0.17, 0.15) * pSoft * sm;
+                            float hiSheen = smoothstep(0.45, 0.85, cLum2) * 0.050 * pSoft * sm;
+                            c += silk + vec3(1.0, 0.98, 0.95) * hiSheen;
+                        }
+                        if (pCrisp > 0.005) {
+                            vec3 fineD = clamp(highFreq, vec3(-0.14), vec3(0.14));
+                            float nonSkin = 1.0 - sm * 0.90;
+                            vec2 ed = (sUv - vec2(0.50, 0.39)) * vec2(1.7, 2.6);
+                            float eyeZone = exp(-dot(ed, ed) * 1.2);
+                            float eyePop = smoothstep(0.16, 0.56, bLum) * (1.0 - sm) * eyeZone * pCrisp * 0.055;
+                            c += fineD * nonSkin * pCrisp * 0.68 + vec3(eyePop);
+                        }
+                        color = clamp(c, 0.0, 1.0);
                     } else if (uBeautyMode == 2) {
-                        // 2. Studio Face Light (Softbox Key Fill + Warmth + Catchlight)
-                        float centerMask = exp(-dot((sUv - vec2(0.5, 0.44)) * vec2(1.4, 1.2), (sUv - vec2(0.5, 0.44)) * vec2(1.4, 1.2)) * 2.2);
-                        vec3 keyHue = mix(vec3(0.95, 0.98, 1.0), vec3(1.06, 0.98, 0.88), uBeautyParams.y);
-                        float lift = (0.04 + uBeautyParams.x * 0.14) * centerMask * (0.45 + 0.55 * skinMask);
-                        float shadowFill = (1.0 - smoothstep(0.08, 0.52, bLum)) * uBeautyParams.z * 0.14 * centerMask;
-                        float catchSparkle = smoothstep(0.76, 0.96, bLum) * uBeautyParams.w * 0.16 * centerMask;
-                        color = clamp(color * mix(vec3(1.0), keyHue, centerMask * uBeautyParams.x * 0.55) + vec3(lift + shadowFill + catchSparkle), 0.0, 1.0);
+                        // 2. STUDIO SOFTBOX FACE LIGHT (Photographic Exposure Key + 6500K-3800K Warmth + Clean Shadow Fill + Eye Catch)
+                        float pBright  = uBeautyParams.x;
+                        float pWarm    = uBeautyParams.y;
+                        float pFill    = uBeautyParams.z;
+                        float pSparkle = uBeautyParams.w;
+                        vec2 fd = (sUv - vec2(0.50, 0.43)) * vec2(1.25, 1.05);
+                        float softbox = exp(-dot(fd, fd) * 2.15);
+                        float faceWeight = softbox * (0.48 + 0.52 * sm);
+                        float evGain = 1.0 + pBright * 0.34 * faceWeight;
+                        vec3 lit = color * evGain;
+                        lit = lit / (1.0 + max(lit - vec3(0.82), vec3(0.0)) * 0.65);
+                        vec3 coolKey = vec3(0.92, 0.98, 1.08);
+                        vec3 neutKey = vec3(1.01, 1.00, 0.98);
+                        vec3 warmKey = vec3(1.10, 1.00, 0.86);
+                        vec3 keyTint = (pWarm < 0.5)
+                            ? mix(coolKey, neutKey, pWarm * 2.0)
+                            : mix(neutKey, warmKey, (pWarm - 0.5) * 2.0);
+                        float tempAmt = softbox * (0.30 + 0.70 * pBright) * 0.78;
+                        lit *= mix(vec3(1.0), keyTint, tempAmt);
+                        if (pFill > 0.005) {
+                            float fillMask = smoothstep(0.04, 0.15, bLum) * (1.0 - smoothstep(0.20, 0.58, bLum)) * softbox;
+                            lit *= (1.0 + fillMask * pFill * 0.48);
+                        }
+                        if (pSparkle > 0.005) {
+                            vec2 bs = uTexelSize * 1.5;
+                            vec3 rawC = texture2D(sTexture, uv).rgb;
+                            vec3 a4 = (texture2D(sTexture, clamp(uv + vec2(-bs.x, 0.0), 0.0, 1.0)).rgb +
+                                       texture2D(sTexture, clamp(uv + vec2( bs.x, 0.0), 0.0, 1.0)).rgb +
+                                       texture2D(sTexture, clamp(uv + vec2(0.0, -bs.y), 0.0, 1.0)).rgb +
+                                       texture2D(sTexture, clamp(uv + vec2(0.0,  bs.y), 0.0, 1.0)).rgb) * 0.25;
+                            vec2 ed = (sUv - vec2(0.50, 0.39)) * vec2(1.75, 2.75);
+                            float eyeZone = exp(-dot(ed, ed) * 1.25);
+                            float catchSpk = smoothstep(0.66, 0.94, bLum) * (1.0 - sm * 0.52) * softbox * pSparkle * 0.28;
+                            vec3 eyeMicro = clamp(rawC - a4, vec3(-0.10), vec3(0.10)) * (1.0 - sm * 0.85) * eyeZone * pSparkle * 0.60;
+                            lit += vec3(catchSpk) + eyeMicro;
+                        }
+                        color = clamp(lit, 0.0, 1.0);
                     } else if (uBeautyMode == 3) {
-                        // 3. Editorial Makeup (Natural Lip Tint, Cheek Blush & Eye Contrast)
-                        float lipMask = smoothstep(0.08, 0.26, color.r - color.g) * smoothstep(0.06, 0.22, color.r - color.b) * smoothstep(0.14, 0.30, bLum) * (1.0 - smoothstep(0.58, 0.78, bLum));
-                        vec3 lipTint = mix(vec3(0.96, 0.42, 0.52), vec3(0.72, 0.14, 0.34), uBeautyParams.y);
-                        color = mix(color, clamp(color * 0.62 + lipTint * 0.48, 0.0, 1.0), lipMask * uBeautyParams.x * 0.65);
-                        float cheekDist = length((sUv - vec2(0.5, 0.48)) * vec2(1.3, 1.5));
-                        float blushMask = smoothstep(0.42, 0.14, cheekDist) * skinMask;
-                        color = mix(color, clamp(color + vec3(0.14, 0.02, 0.05), 0.0, 1.0), blushMask * uBeautyParams.z * 0.45);
-                        float eyeDef = (1.0 - skinMask) * (1.0 - smoothstep(0.08, 0.38, bLum));
-                        color = clamp(color * (1.0 - eyeDef * uBeautyParams.w * 0.24), 0.0, 1.0);
+                        // 3. EDITORIAL MAKEUP (Lip-Zone Isolated Rose-to-Berry + Twin Cheekbone Blush + Upper-Face Eye Define)
+                        float pLip   = uBeautyParams.x;
+                        float pShade = uBeautyParams.y;
+                        float pBlush = uBeautyParams.z;
+                        float pEyes  = uBeautyParams.w;
+                        vec3 rawC = texture2D(sTexture, uv).rgb;
+                        vec3 bDelta = beautyBilateralDelta(uv, rawC, 1.15, 0.095);
+                        vec3 smoothC = clamp(color + bDelta, 0.0, 1.0);
+                        vec3 highFreq = color - smoothC;
+                        float prepAmt = max(pLip, pBlush) * 0.34;
+                        vec3 c = mix(color, clamp(smoothC + clamp(highFreq, vec3(-0.015), vec3(0.015)) * 0.26, 0.0, 1.0), sm * prepAmt);
+                        if (pLip > 0.005) {
+                            vec2 ld = (sUv - vec2(0.50, 0.56)) * vec2(2.6, 2.2);
+                            float lipZone = exp(-dot(ld, ld) * 1.35);
+                            float crLip = 0.500000 * color.r - 0.418688 * color.g - 0.081312 * color.b + 0.5;
+                            float lipChroma = smoothstep(0.545, 0.585, crLip) *
+                                              smoothstep(0.075, 0.20, color.r - color.g) *
+                                              smoothstep(0.055, 0.18, color.r - color.b) *
+                                              smoothstep(0.12, 0.28, bLum) * (1.0 - smoothstep(0.60, 0.78, bLum));
+                            float lipMask = clamp(lipChroma * lipZone, 0.0, 1.0);
+                            vec3 roseCol  = vec3(0.92, 0.38, 0.46);
+                            vec3 midCol   = vec3(0.82, 0.22, 0.36);
+                            vec3 berryCol = vec3(0.58, 0.10, 0.28);
+                            vec3 lipHue = (pShade < 0.5)
+                                ? mix(roseCol, midCol, pShade * 2.0)
+                                : mix(midCol, berryCol, (pShade - 0.5) * 2.0);
+                            float lipGloss = smoothstep(0.52, 0.84, bLum) * 0.11;
+                            vec3 tintedLip = clamp(lipHue * (0.36 + 0.86 * bLum) + vec3(lipGloss), 0.0, 1.0);
+                            c = mix(c, tintedLip, lipMask * pLip * 0.72);
+                        }
+                        if (pBlush > 0.005) {
+                            vec2 lChk = (sUv - vec2(0.36, 0.47)) * vec2(4.2, 4.6);
+                            vec2 rChk = (sUv - vec2(0.64, 0.47)) * vec2(4.2, 4.6);
+                            float twinCheeks = max(exp(-dot(lChk, lChk) * 1.45), exp(-dot(rChk, rChk) * 1.45));
+                            float noseCut = smoothstep(0.04, 0.11, abs(sUv.x - 0.50));
+                            float blushMask = twinCheeks * noseCut * sm;
+                            vec3 blushTint = mix(vec3(1.06, 0.90, 0.92), vec3(1.04, 0.86, 0.92), pShade);
+                            vec3 blushed = clamp(c * blushTint + vec3(0.048, 0.004, 0.016) * (1.0 - c), 0.0, 1.0);
+                            c = mix(c, blushed, blushMask * pBlush * 0.78);
+                        }
+                        if (pEyes > 0.005) {
+                            vec2 ed = (sUv - vec2(0.50, 0.37)) * vec2(1.75, 3.1);
+                            float eyeZone = exp(-dot(ed, ed) * 1.20);
+                            float lashDark = (1.0 - sm) * (1.0 - smoothstep(0.08, 0.40, bLum)) * eyeZone;
+                            c *= (1.0 - lashDark * pEyes * 0.28);
+                            vec3 eyeFine = clamp(highFreq, vec3(-0.12), vec3(0.12));
+                            c += eyeFine * (1.0 - sm * 0.85) * eyeZone * pEyes * 0.76;
+                        }
+                        color = clamp(c, 0.0, 1.0);
                     } else if (uBeautyMode == 4) {
-                        // 4. Radiant Editorial Glow (Luminous Sheen + Soft Sculpt + Dewy Finish)
-                        float hiSkin = smoothstep(0.46, 0.88, bLum) * skinMask;
-                        vec3 glowCol = mix(vec3(1.0, 0.96, 0.92), vec3(1.0, 0.90, 0.78), uBeautyParams.w);
-                        color = clamp(color + glowCol * hiSkin * uBeautyParams.x * (0.14 + uBeautyParams.z * 0.14), 0.0, 1.0);
-                        float edgeSculpt = smoothstep(0.24, 0.58, length(sUv - vec2(0.5, 0.46))) * skinMask;
-                        color *= (1.0 - edgeSculpt * uBeautyParams.y * 0.14);
+                        // 4. EDITORIAL RADIANCE (Translucent Skin Glow + Skin-Only Sculpt + Cheek Highlighter + True Matte<->Dewy)
+                        float pGlow    = uBeautyParams.x;
+                        float pContour = uBeautyParams.y;
+                        float pCheek   = uBeautyParams.z;
+                        float pDewy    = uBeautyParams.w;
+                        vec3 rawC = texture2D(sTexture, uv).rgb;
+                        vec3 bDelta = beautyBilateralDelta(uv, rawC, 1.05 + pGlow * 0.70, 0.095 + pGlow * 0.040);
+                        vec3 smoothC = clamp(color + bDelta, 0.0, 1.0);
+                        vec3 highFreq = color - smoothC;
+                        vec3 c = mix(color, clamp(smoothC + clamp(highFreq, vec3(-0.016), vec3(0.016)) * 0.24, 0.0, 1.0), sm * (0.14 + pGlow * 0.38));
+                        float matteAmt = clamp((0.42 - pDewy) / 0.42, 0.0, 1.0);
+                        float dewyAmt  = clamp((pDewy - 0.38) / 0.62, 0.0, 1.0);
+                        if (matteAmt > 0.005) {
+                            float oilGlare = smoothstep(0.60, 0.88, bLum) * sm;
+                            c = mix(c, smoothC * 0.93, oilGlare * matteAmt * 0.62);
+                        }
+                        if (dewyAmt > 0.005) {
+                            float glassSpec = smoothstep(0.46, 0.86, bLum) * sm;
+                            vec3 dewySheen = vec3(1.0, 0.97, 0.93) * glassSpec * dewyAmt * (0.14 + pGlow * 0.14);
+                            c = 1.0 - (1.0 - c) * (1.0 - clamp(dewySheen, 0.0, 0.55));
+                        }
+                        if (pGlow > 0.005) {
+                            float sLum = luma(smoothC);
+                            vec3 bloomCol = smoothC * vec3(1.04, 0.98, 0.90) * smoothstep(0.32, 0.82, sLum) * sm * pGlow * 0.24;
+                            c = 1.0 - (1.0 - c) * (1.0 - clamp(bloomCol, 0.0, 0.45));
+                        }
+                        if (pCheek > 0.005) {
+                            vec2 lHi = (sUv - vec2(0.37, 0.44)) * vec2(4.4, 5.2);
+                            vec2 rHi = (sUv - vec2(0.63, 0.44)) * vec2(4.4, 5.2);
+                            vec2 nHi = (sUv - vec2(0.50, 0.44)) * vec2(11.0, 3.6);
+                            float hiZone = max(max(exp(-dot(lHi, lHi) * 1.5), exp(-dot(rHi, rHi) * 1.5)), exp(-dot(nHi, nHi) * 1.6) * 0.72);
+                            float hiMask = hiZone * sm * smoothstep(0.30, 0.84, bLum);
+                            vec3 champ = vec3(1.0, 0.94, 0.84) * hiMask * pCheek * 0.24;
+                            c = 1.0 - (1.0 - c) * (1.0 - clamp(champ, 0.0, 0.45));
+                        }
+                        if (pContour > 0.005) {
+                            float jawRim = smoothstep(0.18, 0.46, length((sUv - vec2(0.50, 0.45)) * vec2(1.25, 0.95))) * sm;
+                            vec3 bronzer = mix(vec3(1.0), vec3(0.86, 0.80, 0.74), jawRim * pContour * 0.72);
+                            c *= bronzer;
+                        }
+                        color = clamp(c, 0.0, 1.0);
                     }
                 }
 
@@ -3299,10 +3906,11 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
 
         // Joined at runtime via StringBuilder to stay well under JVM's 65,535-byte UTF-8 constant-pool limit
         private val FRAGMENT_SHADER: String by lazy {
-            buildString(72000) {
+            buildString(105000) {
                 appendLine(FRAGMENT_SHADER_PART1)
                 appendLine(FRAGMENT_SHADER_PART2)
-                append(FRAGMENT_SHADER_PART3)
+                appendLine(FRAGMENT_SHADER_PART3)
+                append(FRAGMENT_SHADER_PART4)
             }
         }
 

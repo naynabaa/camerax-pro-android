@@ -2762,7 +2762,7 @@ class MainActivity : AppCompatActivity() {
                     }
 
                     // 4C. Phase 3: MediaPipe 33-Point Body Pose & Segmentation Tracking (round-robin frame scheduling for 60fps & Moto Edge 60 Pro thermals)
-                    val needsBodyTracking = !ecoBlocksAr && !thermalBlocksAr && viewBinding.arFaceOverlayView.bodyArEnabled
+                    val needsBodyTracking = !ecoBlocksAr && !thermalBlocksAr && (viewBinding.arFaceOverlayView.bodyArEnabled || currentShootingEffect == "motion_blur" || currentShootingEffect == "long_exposure")
                     val bodyFrameSlot = if (needsHandTracking) (analysisFrameCounter % 3 == 2) else (analysisFrameCounter % 2 == 1)
                     if (needsBodyTracking && bodyFrameSlot) {
                         val pm = poseLandmarkerHelper
@@ -3739,10 +3739,7 @@ class MainActivity : AppCompatActivity() {
                             if (makeTinyPlanet) "Saved Tiny Planet (${outW}×${outH})"
                             else "Saved Panorama (${outW}×${outH})"
                         )
-                        try {
-                            viewBinding.ivGalleryThumbnail.setImageURI(null)
-                            viewBinding.ivGalleryThumbnail.setImageURI(uri)
-                        } catch (_: Exception) {}
+                        updateGalleryThumbnail(uri, isVideo = false)
                     }
                 }
             } catch (t: Throwable) {
@@ -8592,22 +8589,69 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * Decodes a real video frame thumbnail via MediaMetadataRetriever (since ImageView.setImageURI cannot decode MP4)
-     * or updates photo thumbnail directly on UI thread.
+     * Renders a crisp, full-color circular photo/video thumbnail inside btnGallery.
+     * Clears the default placeholder vector tint & 13dp icon padding so captured photos never turn into a flat grey square.
+     */
+    private fun applyGalleryThumbnailBitmap(thumb: Bitmap) {
+        runOnUiThread {
+            try {
+                val iv = viewBinding.ivGalleryThumbnail
+                val insetPx = (2.5f * resources.displayMetrics.density).roundToInt()
+                iv.imageTintList = null
+                iv.clearColorFilter()
+                iv.setPadding(0, 0, 0, 0)
+                iv.scaleType = ImageView.ScaleType.CENTER_CROP
+                iv.outlineProvider = object : android.view.ViewOutlineProvider() {
+                    override fun getOutline(view: View, outline: android.graphics.Outline) {
+                        outline.setOval(insetPx, insetPx, (view.width - insetPx).coerceAtLeast(insetPx + 1), (view.height - insetPx).coerceAtLeast(insetPx + 1))
+                    }
+                }
+                iv.clipToOutline = true
+                iv.setImageBitmap(thumb)
+                iv.invalidateOutline()
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed applying circular gallery thumbnail", e)
+            }
+        }
+    }
+
+    /**
+     * Decodes a fast, EXIF-rotated, full-color thumbnail on a background thread for both photos and videos.
      */
     private fun updateGalleryThumbnail(uri: Uri, isVideo: Boolean) {
-        if (!isVideo) {
-            runOnUiThread {
-                try {
-                    viewBinding.ivGalleryThumbnail.setImageURI(null)
-                    viewBinding.ivGalleryThumbnail.setImageURI(uri)
-                } catch (e: Exception) {
-                    Log.e(TAG, "Failed updating photo gallery thumbnail", e)
-                }
-            }
-            return
-        }
         cameraExecutor.execute {
+            if (!isVideo) {
+                var thumb: Bitmap? = null
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        thumb = contentResolver.loadThumbnail(uri, android.util.Size(192, 192), null)
+                    }
+                } catch (_: Throwable) {}
+                if (thumb == null) {
+                    try {
+                        contentResolver.openInputStream(uri)?.use { stream ->
+                            val opts = BitmapFactory.Options().apply { inSampleSize = 8 }
+                            val raw = BitmapFactory.decodeStream(stream, null, opts)
+                            if (raw != null) {
+                                val size = minOf(raw.width, raw.height).coerceAtLeast(1)
+                                val x = (raw.width - size) / 2
+                                val y = (raw.height - size) / 2
+                                val cropped = Bitmap.createBitmap(raw, x, y, size, size)
+                                thumb = Bitmap.createScaledBitmap(cropped, 192, 192, true)
+                                if (cropped != raw && cropped != thumb && !cropped.isRecycled) cropped.recycle()
+                                if (raw != thumb && !raw.isRecycled) raw.recycle()
+                            }
+                        }
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Failed decoding photo gallery thumbnail", e)
+                    }
+                }
+                if (thumb != null) {
+                    applyGalleryThumbnailBitmap(thumb)
+                }
+                return@execute
+            }
+
             val retriever = MediaMetadataRetriever()
             try {
                 retriever.setDataSource(this, uri)
@@ -8619,13 +8663,7 @@ class MainActivity : AppCompatActivity() {
                         .roundToInt().coerceIn(96, 320)
                     val thumb = Bitmap.createScaledBitmap(frame, targetW, targetH, true)
                     if (thumb != frame && !frame.isRecycled) frame.recycle()
-                    runOnUiThread {
-                        try {
-                            viewBinding.ivGalleryThumbnail.setImageBitmap(thumb)
-                        } catch (e: Exception) {
-                            Log.e(TAG, "Failed setting video thumbnail bitmap", e)
-                        }
-                    }
+                    applyGalleryThumbnailBitmap(thumb)
                 }
             } catch (t: Throwable) {
                 Log.w(TAG, "Video thumbnail extraction failed", t)
@@ -8719,12 +8757,7 @@ class MainActivity : AppCompatActivity() {
                         if (savedUri != null) {
                             lastCapturedUri = savedUri
                             lastCapturedMimeType = "image/jpeg"
-                            try {
-                                viewBinding.ivGalleryThumbnail.setImageURI(null)
-                                viewBinding.ivGalleryThumbnail.setImageURI(savedUri)
-                            } catch (e: Exception) {
-                                Log.e(TAG, "Failed updating gallery thumbnail", e)
-                            }
+                            updateGalleryThumbnail(savedUri, isVideo = false)
                         }
                     }
                 }
@@ -8802,12 +8835,7 @@ class MainActivity : AppCompatActivity() {
                                 if (finalUri != null) {
                                     lastCapturedUri = finalUri
                                     lastCapturedMimeType = "image/jpeg"
-                                    try {
-                                        viewBinding.ivGalleryThumbnail.setImageURI(null)
-                                        viewBinding.ivGalleryThumbnail.setImageURI(finalUri)
-                                    } catch (e: Exception) {
-                                        Log.e(TAG, "Failed updating gallery thumbnail", e)
-                                    }
+                                    updateGalleryThumbnail(finalUri, isVideo = false)
                                 }
                             }
                         }
@@ -8846,14 +8874,7 @@ class MainActivity : AppCompatActivity() {
                     if (savedUri != null) {
                         lastCapturedUri = savedUri
                         lastCapturedMimeType = "image/jpeg"
-                        runOnUiThread {
-                            try {
-                                viewBinding.ivGalleryThumbnail.setImageURI(null)
-                                viewBinding.ivGalleryThumbnail.setImageURI(savedUri)
-                            } catch (e: Exception) {
-                                Log.e(TAG, "Failed updating gallery thumbnail", e)
-                            }
-                        }
+                        updateGalleryThumbnail(savedUri, isVideo = false)
                     }
                 }
             }
@@ -9556,72 +9577,128 @@ class MainActivity : AppCompatActivity() {
                 "double_exposure" -> {
                     val styleNorm = EffectStudioEngine.normalizeParams("double_exposure", getEffectParamsArray("double_exposure"))
                     val mixAmt = styleNorm[0].coerceIn(0f, 1f)
-                    val shiftAmt = styleNorm[1].coerceIn(0f, 1f)
-                    val angleDeg = (styleNorm[2] - 0.5f) * 28f
-                    val ghost = finalBmp.copy(Bitmap.Config.ARGB_8888, false)
-                    val m = Matrix().apply {
-                        postTranslate(-fw * 0.5f, -fh * 0.5f)
-                        val sc = 1.03f + 0.12f * shiftAmt * mixAmt
-                        postScale(sc, sc)
-                        postRotate(angleDeg)
-                        postTranslate(fw * (0.5f + 0.065f * shiftAmt * mixAmt), fh * (0.5f - 0.035f * shiftAmt * mixAmt))
+                    val gpuDouble = try {
+                        getOrInitProGpuRenderer().renderCreativeEffect(
+                            sourceBitmap = finalBmp,
+                            effectId = "double_exposure",
+                            intensity = mixAmt,
+                            styleParams = styleNorm
+                        )
+                    } catch (_: Throwable) {
+                        null
                     }
-                    val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        alpha = (135f * mixAmt).roundToInt().coerceIn(0, 175)
-                        if (styleNorm[3] > 0.55f) xfermode = PorterDuffXfermode(PorterDuff.Mode.SCREEN)
+                    if (gpuDouble != null) {
+                        canvas.drawBitmap(
+                            gpuDouble,
+                            null,
+                            RectF(0f, 0f, fw.toFloat(), fh.toFloat()),
+                            Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+                        )
+                        if (gpuDouble != finalBmp && !gpuDouble.isRecycled) gpuDouble.recycle()
+                    } else {
+                        val shiftAmt = styleNorm[1].coerceIn(0f, 1f)
+                        val angleDeg = (styleNorm[2] - 0.5f) * 60f
+                        val ghost = finalBmp.copy(Bitmap.Config.ARGB_8888, false)
+                        val m = Matrix().apply {
+                            postTranslate(-fw * 0.5f, -fh * 0.5f)
+                            val sc = 1.06f + 0.14f * shiftAmt
+                            postScale(sc, sc)
+                            postRotate(angleDeg)
+                            postTranslate(fw * (0.5f + (0.015f + 0.115f * shiftAmt) * mixAmt), fh * (0.5f - (0.008f + 0.052f * shiftAmt) * mixAmt))
+                        }
+                        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            alpha = (135f * mixAmt).roundToInt().coerceIn(0, 175)
+                            xfermode = PorterDuffXfermode(PorterDuff.Mode.SCREEN)
+                        }
+                        canvas.drawBitmap(ghost, m, p)
+                        ghost.recycle()
                     }
-                    canvas.drawBitmap(ghost, m, p)
-                    ghost.recycle()
                 }
                 "motion_blur" -> {
                     val styleNorm = EffectStudioEngine.normalizeParams("motion_blur", getEffectParamsArray("motion_blur"))
-                    val customAngle = Math.abs(styleNorm[2] - 0.5f) > 0.03f
-                    val effectiveMetrics = if (customAngle) {
-                        val rad = Math.toRadians(((styleNorm[2] - 0.5f) * 180f).toDouble())
-                        latestMotionMetrics.copy(
-                            dirX = Math.cos(rad).toFloat(),
-                            dirY = Math.sin(rad).toFloat(),
-                            magnitude = Math.max(latestMotionMetrics.magnitude, 0.35f + styleNorm[1] * 0.65f)
+                    val freshMask = snapshotRecentSubjectMask()
+                    val gpuMotion = try {
+                        getOrInitProGpuRenderer().renderCreativeEffect(
+                            sourceBitmap = finalBmp,
+                            effectId = "motion_blur",
+                            intensity = styleNorm[0].coerceIn(0f, 1f),
+                            subjectMaskBitmap = freshMask,
+                            styleParams = styleNorm
                         )
-                    } else {
-                        latestMotionMetrics.copy(
-                            magnitude = Math.max(latestMotionMetrics.magnitude, 0.30f + styleNorm[1] * 0.65f)
-                        )
+                    } catch (_: Throwable) {
+                        null
+                    } finally {
+                        if (freshMask != null && !freshMask.isRecycled) freshMask.recycle()
                     }
-                    val blurredBmp = motionBlurProcessor.applyDirectionalMotionBlur(
-                        src = finalBmp,
-                        metrics = effectiveMetrics,
-                        intensity = styleNorm[0].coerceIn(0f, 1f),
-                        forLivePreview = false
-                    )
-                    canvas.drawBitmap(blurredBmp, 0f, 0f, null)
-                    if (blurredBmp != finalBmp && !blurredBmp.isRecycled) blurredBmp.recycle()
+                    if (gpuMotion != null) {
+                        canvas.drawBitmap(
+                            gpuMotion,
+                            null,
+                            RectF(0f, 0f, fw.toFloat(), fh.toFloat()),
+                            Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+                        )
+                        if (gpuMotion != finalBmp && !gpuMotion.isRecycled) gpuMotion.recycle()
+                    } else {
+                        val customAngle = Math.abs(styleNorm[2] - 0.5f) > 0.03f
+                        val effectiveMetrics = if (customAngle) {
+                            val rad = Math.toRadians(((styleNorm[2] - 0.5f) * 180f).toDouble())
+                            latestMotionMetrics.copy(
+                                dirX = Math.cos(rad).toFloat(),
+                                dirY = Math.sin(rad).toFloat(),
+                                magnitude = Math.max(latestMotionMetrics.magnitude, 0.35f + styleNorm[1] * 0.65f)
+                            )
+                        } else {
+                            latestMotionMetrics.copy(
+                                magnitude = Math.max(latestMotionMetrics.magnitude, 0.30f + styleNorm[1] * 0.65f)
+                            )
+                        }
+                        val blurredBmp = motionBlurProcessor.applyDirectionalMotionBlur(
+                            src = finalBmp,
+                            metrics = effectiveMetrics,
+                            intensity = styleNorm[0].coerceIn(0f, 1f),
+                            forLivePreview = false
+                        )
+                        canvas.drawBitmap(blurredBmp, 0f, 0f, null)
+                        if (blurredBmp != finalBmp && !blurredBmp.isRecycled) blurredBmp.recycle()
+                    }
                 }
                 "long_exposure" -> {
                     val styleNorm = EffectStudioEngine.normalizeParams("long_exposure", getEffectParamsArray("long_exposure"))
-                    val trailInt = styleNorm[0].coerceIn(0f, 1f)
-                    val hiThresh = (232f - styleNorm[1] * 65f).roundToInt().coerceIn(155, 235)
-                    val silkAmt = styleNorm[2].coerceIn(0f, 1f)
-                    val glowAmt = styleNorm[3].coerceIn(0f, 1f)
-                    val streakSrc = finalBmp.copy(Bitmap.Config.ARGB_8888, false)
-                    val dirX = if (Math.abs(latestMotionMetrics.dirX) + Math.abs(latestMotionMetrics.dirY) > 0.1f) latestMotionMetrics.dirX else 1.0f
-                    val dirY = if (Math.abs(latestMotionMetrics.dirX) + Math.abs(latestMotionMetrics.dirY) > 0.1f) latestMotionMetrics.dirY else 0.0f
-                    val maxShift = Math.min(fw, fh) * (0.014f + 0.024f * silkAmt) * trailInt
-                    val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { alpha = (34f * trailInt).roundToInt().coerceIn(8, 56) }
-                    for (tap in -3..3) {
-                        if (tap == 0) continue
-                        val frac = tap / 3f
-                        canvas.drawBitmap(streakSrc, dirX * maxShift * frac, dirY * maxShift * frac, p)
+                    val freshMask = snapshotRecentSubjectMask()
+                    val gpuLongExp = try {
+                        getOrInitProGpuRenderer().renderCreativeEffect(
+                            sourceBitmap = finalBmp,
+                            effectId = "long_exposure",
+                            intensity = styleNorm[0].coerceIn(0f, 1f),
+                            subjectMaskBitmap = freshMask,
+                            styleParams = styleNorm
+                        )
+                    } catch (_: Throwable) {
+                        null
+                    } finally {
+                        if (freshMask != null && !freshMask.isRecycled) freshMask.recycle()
                     }
-                    streakSrc.recycle()
-                    if (glowAmt > 0.08f) {
-                        val hiBmp = extractHighlightBitmap(finalBmp, lumaThreshold = hiThresh, tintR = 1.15f, tintG = 1.04f, tintB = 0.92f)
-                        val sp = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-                            xfermode = PorterDuffXfermode(PorterDuff.Mode.SCREEN)
-                            alpha = (145f * trailInt * glowAmt).roundToInt().coerceIn(0, 195)
+                    if (gpuLongExp != null) {
+                        canvas.drawBitmap(
+                            gpuLongExp,
+                            null,
+                            RectF(0f, 0f, fw.toFloat(), fh.toFloat()),
+                            Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+                        )
+                        if (gpuLongExp != finalBmp && !gpuLongExp.isRecycled) gpuLongExp.recycle()
+                    } else {
+                        val trailInt = styleNorm[0].coerceIn(0f, 1f)
+                        val hiThresh = (232f - styleNorm[1] * 65f).roundToInt().coerceIn(155, 235)
+                        val glowAmt = styleNorm[3].coerceIn(0f, 1f)
+                        if (glowAmt > 0.08f) {
+                            val hiBmp = extractHighlightBitmap(finalBmp, lumaThreshold = hiThresh, tintR = 1.06f, tintG = 1.02f, tintB = 0.96f)
+                            val sp = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                                xfermode = PorterDuffXfermode(PorterDuff.Mode.SCREEN)
+                                alpha = (155f * trailInt * glowAmt).roundToInt().coerceIn(0, 200)
+                            }
+                            canvas.drawBitmap(hiBmp, null, RectF(0f, 0f, fw, fh), sp)
+                            hiBmp.recycle()
                         }
-                        canvas.drawBitmap(hiBmp, null, RectF(0f, 0f, fw, fh), sp)
-                        hiBmp.recycle()
                     }
                 }
                 "light_painting" -> {
@@ -9825,8 +9902,12 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
-            // Bake Slot 2 GPU Optical Lights (Halation / Anamorphic Flare / Prism / Neon Rim) with full 4-dial styleParams
-            if (!skipGpuFilterAndEffects && activeAtmosEffectId in setOf("soft_halation", "anamorphic_flare", "prism_refraction", "neon_edge")) {
+            // Bake Slot 2 GPU Optical Lights & Cinema Nature (Halation / Flare / Prism / Neon / Glitch / Sunbeams / Rain / Snow / Mist / Fireflies) with full 4-dial styleParams
+            var gpuBakedAtmos = false
+            if (!skipGpuFilterAndEffects && activeAtmosEffectId in setOf(
+                    "soft_halation", "anamorphic_flare", "prism_refraction", "neon_edge", "cyber_glitch",
+                    "nature_sunbeams", "nature_rain", "nature_snow", "nature_mist", "nature_fireflies"
+                )) {
                 val atmosNorm = EffectStudioEngine.normalizeParams(activeAtmosEffectId, getEffectParamsArray(activeAtmosEffectId))
                 val proAtmos = try {
                     getOrInitProGpuRenderer().renderCreativeEffect(
@@ -9842,6 +9923,7 @@ class MainActivity : AppCompatActivity() {
                     canvas.drawBitmap(proAtmos, null, RectF(0f, 0f, fw, fh), Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
                     if (proAtmos != finalBmp && !proAtmos.isRecycled) proAtmos.recycle()
                     if (activeAtmosEffectId == "anamorphic_flare") gpuBakedFlare = true
+                    gpuBakedAtmos = true
                 }
             }
 
@@ -9865,7 +9947,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
-            // Bake Slot 2 Nature / Glitch (and Canvas fallbacks for Beauty / Instant Leak if EGL unavailable)
+            // Bake Slot 2 Canvas fallbacks ONLY if EGL/GPU pass was unavailable (and Canvas fallbacks for Beauty / Instant Leak)
             if (!skipGpuFilterAndEffects && hasAnyStackedEffect()) {
                 val styleNorm = EffectStudioEngine.normalizeParams(activeStyleEffectId, getEffectParamsArray(activeStyleEffectId))
                 val atmosNorm = EffectStudioEngine.normalizeParams(activeAtmosEffectId, getEffectParamsArray(activeAtmosEffectId))
@@ -9874,7 +9956,7 @@ class MainActivity : AppCompatActivity() {
                     bitmap = finalBmp,
                     styleId = activeStyleEffectId,
                     styleNorm = styleNorm,
-                    atmosId = activeAtmosEffectId,
+                    atmosId = if (gpuBakedAtmos) "none" else activeAtmosEffectId,
                     atmosNorm = atmosNorm,
                     beautyId = activeBeautyEffectId,
                     beautyNorm = beautyNorm,
@@ -10605,13 +10687,7 @@ class MainActivity : AppCompatActivity() {
     private fun updateGalleryThumbnail() {
         val media = getLatestAppMediaUri()
         if (media != null) {
-            runOnUiThread {
-                try {
-                    viewBinding.ivGalleryThumbnail.setImageURI(media.first)
-                } catch (e: Exception) {
-                    Log.e(TAG, "Could not set thumbnail", e)
-                }
-            }
+            updateGalleryThumbnail(media.first, isVideo = media.second.startsWith("video/"))
         }
     }
 

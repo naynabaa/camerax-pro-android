@@ -76,6 +76,7 @@ class ProGpuPhotoRenderer(private val context: Context) {
     private var progOpticalComposite = 0
     private var progArtComposite = 0
     private var progToonComposite = 0
+    private var progNatureComposite = 0
 
     private val quadVertices: FloatBuffer = ByteBuffer.allocateDirect(8 * 4)
         .order(ByteOrder.nativeOrder()).asFloatBuffer().apply {
@@ -177,9 +178,10 @@ class ProGpuPhotoRenderer(private val context: Context) {
         progOpticalComposite = createProgram(VS_QUAD, FS_OPTICAL_COMPOSITE)
         progArtComposite = createProgram(VS_QUAD, FS_ART_COMPOSITE)
         progToonComposite = createProgram(VS_QUAD, FS_TOON_COMPOSITE)
+        progNatureComposite = createProgram(VS_QUAD, FS_NATURE_COMPOSITE)
 
         glReady = (progCopy != 0 && progFilmGrade != 0 && progOpticalComposite != 0 &&
-            progArtComposite != 0 && progToonComposite != 0)
+            progArtComposite != 0 && progToonComposite != 0 && progNatureComposite != 0)
         Log.i(TAG, "ProGpuPhotoRenderer initialized (glReady=$glReady, maxTexSize=$maxTexSize, lowRam=$isLowRamDevice)")
     }
 
@@ -191,7 +193,8 @@ class ProGpuPhotoRenderer(private val context: Context) {
                 val progs = intArrayOf(
                     progCopy, progSeparableBlur, progBilateral, progStructureTensor,
                     progFlowDoG, progFlowSmooth, progAnisoKuwahara, progHighlightExtract,
-                    progFilmGrade, progOpticalComposite, progArtComposite, progToonComposite
+                    progFilmGrade, progOpticalComposite, progArtComposite, progToonComposite,
+                    progNatureComposite
                 )
                 for (p in progs) {
                     if (p != 0) GLES20.glDeleteProgram(p)
@@ -370,13 +373,14 @@ class ProGpuPhotoRenderer(private val context: Context) {
         styleParams: FloatArray = floatArrayOf(intensity, 0.55f, 0.60f, 0.50f)
     ): Bitmap? {
         val effInt = intensity.coerceIn(0f, 1f)
-        if (effInt <= 0.01f) return null
+        val lower = effectId.lowercase(Locale.ROOT)
+        val isBeautyEffect = lower.startsWith("beauty_")
+        if (!isBeautyEffect && effInt <= 0.01f) return null
         val p0 = styleParams.getOrElse(0) { effInt }.coerceIn(0f, 1f)
         val p1 = styleParams.getOrElse(1) { 0.55f }.coerceIn(0f, 1f)
         val p2 = styleParams.getOrElse(2) { 0.60f }.coerceIn(0f, 1f)
         val p3 = styleParams.getOrElse(3) { 0.50f }.coerceIn(0f, 1f)
         val safeParams = floatArrayOf(p0, p1, p2, p3)
-        val lower = effectId.lowercase(Locale.ROOT)
         return when (lower) {
             // --- STUDIO TOON & COMIC (3-Iter Anti-ISP Bilateral + Coherent Flow FDoG + 5-Stage Cel) ---
             "cel_shaded_studio", "comic_book", "comic", "cartoon",
@@ -393,11 +397,15 @@ class ProGpuPhotoRenderer(private val context: Context) {
 
             // --- OPTICAL, RETRO, MACRO & CINEMA EFFECTS (Pyramid Bloom + Specular Disc Bokeh + Analog Optics + 4-Dial Control) ---
             "soft_halation", "anamorphic_flare", "portrait_bokeh", "video_bokeh", "tilt_shift",
-            "macro_focus", "prism_refraction", "vignette", "film_grain", "instant_leak",
+            "macro_focus", "motion_blur", "long_exposure", "double_exposure", "prism_refraction", "cyber_glitch", "vignette", "film_grain", "instant_leak",
             "vintage_super8", "super8_film", "film_16mm", "vhs_tape", "crt_monitor",
             // --- STUDIO BEAUTY ENGINE (Edge-Preserving Skin Bilateral + Softbox + Selective Makeup + Dewy Radiance) ---
             "beauty_skin_soft", "beauty_face_light", "beauty_makeup", "beauty_glow" ->
                 renderProOptical(sourceBitmap, lower, effInt, subjectMaskBitmap, safeParams)
+
+            // --- CINEMA VOLUMETRIC NATURE ENGINE (Volumetric God Rays, Refractive Rain, 3-Depth Bokeh Snow, FBM Mist, Bioluminescent Fireflies & Rose Petals) ---
+            "nature_sunbeams", "nature_rain", "nature_snow", "nature_mist", "nature_fireflies" ->
+                renderProNature(sourceBitmap, lower, effInt, safeParams)
 
             else -> null
         }
@@ -445,7 +453,8 @@ class ProGpuPhotoRenderer(private val context: Context) {
             runSeparableBlurPass(texA, fboEdge, fboTensor, texEdge, w, h, radiusScale = 1.85f * baseScale)
 
             val edgeScale = (0.85f + inkWeight * 0.55f) * baseScale
-            runFlowDoGPass(texSharp, texTensor, fboA, w, h, stepScale = edgeScale)
+            val edgeSourceTex = if (effectId in setOf("manga_ink", "cel_shaded_studio", "comic_book", "comic", "cartoon")) texB else texSharp
+            runFlowDoGPass(edgeSourceTex, texTensor, fboA, w, h, stepScale = edgeScale)
             runFlowSmoothPass(texA, texTensor, fboEdge, w, h, stepScale = 1.25f * baseScale)
             // texEdge.r = razor-sharp calligraphic ink outlines on eyes, eyebrows, beard, hair & clothing!
 
@@ -518,25 +527,36 @@ class ProGpuPhotoRenderer(private val context: Context) {
 
             // 2. Structure Tensor + Smooth Tangent Flow Field computed from crisp texSharp
             runStructureTensorPass(texSharp, fboA, w, h, stepScale = 1.10f * baseScale)
-            runSeparableBlurPass(texA, fboEdge, fboTensor, texEdge, w, h, radiusScale = 2.0f * baseScale)
+            val tensorBlurScale = if (effectId == "oil_canvas") 3.2f * baseScale else 2.0f * baseScale
+            runSeparableBlurPass(texA, fboEdge, fboTensor, texEdge, w, h, radiusScale = tensorBlurScale)
 
             // 3. Main Surface Pass (Sharp Flow-Aligned Anisotropic Kuwahara OR Controlled Edge-Preserving Bilateral)
             if (needsPainterly) {
-                val brushDial = if (effectId == "oil_canvas") (0.72f + styleParams[1] * 0.90f) else 1.0f
-                val radius = when (effectId) {
-                    "oil_canvas" -> 1.48f * baseScale * brushDial
-                    "watercolor_wash" -> 1.40f * baseScale
-                    "pastel_chalk" -> 1.30f * baseScale
-                    else -> 1.25f * baseScale
+                if (effectId == "oil_canvas") {
+                    // 3-Pass Bold Coarse-to-Crisp Oil Painting Kuwahara (real unmistakable gallery brushstrokes, zero blur!)
+                    val brushDial = 0.72f + styleParams[1] * 1.15f
+                    val r1 = 3.15f * baseScale * brushDial
+                    val r2 = 2.25f * baseScale * brushDial
+                    val r3 = 1.38f * baseScale * brushDial
+                    runAnisoKuwaharaPass(texSharp, texTensor, fboB, w, h, radius = r1)
+                    runAnisoKuwaharaPass(texB, texTensor, fboA, w, h, radius = r2)
+                    runAnisoKuwaharaPass(texA, texTensor, fboB, w, h, radius = r3)
+                } else {
+                    val radius = when (effectId) {
+                        "watercolor_wash" -> 1.40f * baseScale
+                        "pastel_chalk" -> 1.30f * baseScale
+                        else -> 1.25f * baseScale
+                    }
+                    // Pass 1: Bold crisp Flow-Aligned Anisotropic Kuwahara brushstrokes
+                    runAnisoKuwaharaPass(texSharp, texTensor, fboA, w, h, radius = radius)
+                    // Pass 2: Refined second Kuwahara sweep merges micro-blocks cleanly WITHOUT post-blur mush!
+                    runAnisoKuwaharaPass(texA, texTensor, fboB, w, h, radius = radius * 0.65f)
                 }
-                // Pass 1: Bold crisp Flow-Aligned Anisotropic Kuwahara brushstrokes
-                runAnisoKuwaharaPass(texSharp, texTensor, fboA, w, h, radius = radius)
-                // Pass 2: Refined second Kuwahara sweep merges micro-blocks cleanly WITHOUT post-blur mush!
-                runAnisoKuwaharaPass(texA, texTensor, fboB, w, h, radius = radius * 0.65f)
             } else if (needsBilateral) {
                 val sp = when (effectId) {
                     "clay_vinyl_3d" -> 2.8f * baseScale
                     "charcoal_sketch" -> 1.85f * baseScale
+                    "neon_edge" -> 2.15f * baseScale
                     "thermal_vision" -> 1.35f * baseScale
                     "woodcut_engraving" -> 1.45f * baseScale
                     else -> 1.65f * baseScale
@@ -544,12 +564,13 @@ class ProGpuPhotoRenderer(private val context: Context) {
                 val sc = when (effectId) {
                     "clay_vinyl_3d" -> 0.16f
                     "charcoal_sketch" -> 0.12f
+                    "neon_edge" -> 0.145f
                     "thermal_vision" -> 0.095f
                     else -> 0.11f
                 }
                 runBilateralPass(texSharp, fboA, w, h, 1f, 0f, sigmaSpace = sp, sigmaColor = sc)
                 runBilateralPass(texA, fboB, w, h, 0f, 1f, sigmaSpace = sp, sigmaColor = sc)
-                if (effectId == "clay_vinyl_3d") {
+                if (effectId == "clay_vinyl_3d" || effectId == "neon_edge") {
                     runBilateralPass(texB, fboA, w, h, 1f, 0f, sigmaSpace = sp * 0.85f, sigmaColor = sc)
                     runBilateralPass(texA, fboB, w, h, 0f, 1f, sigmaSpace = sp * 0.85f, sigmaColor = sc)
                 }
@@ -558,10 +579,28 @@ class ProGpuPhotoRenderer(private val context: Context) {
             }
             // texB = crisp painterly / smoothed base
 
-            // 4. Coherent Flow-Guided Edge / Wet-Edge Contour Map computed from CRISP texSharp (never blurred out!)
-            val edgeBoost = if (effectId == "charcoal_sketch") (0.85f + styleParams[1] * 0.50f) else 1.05f
-            runFlowDoGPass(texSharp, texTensor, fboA, w, h, stepScale = edgeBoost * baseScale)
+            // 4. Coherent Flow-Guided Edge / Wet-Edge Contour Map computed from CRISP texSharp (charcoal_sketch & neon_edge use clean edge-preserving texB to eliminate plain-wall & beard noise!)
+            val edgeSourceTex = if (effectId == "charcoal_sketch" || effectId == "neon_edge") texB else texSharp
+            val edgeBoost = when (effectId) {
+                "charcoal_sketch" -> 0.85f + styleParams[1] * 0.45f
+                "neon_edge" -> 1.18f
+                else -> 1.05f
+            }
+            runFlowDoGPass(edgeSourceTex, texTensor, fboA, w, h, stepScale = edgeBoost * baseScale)
             runFlowSmoothPass(texA, texTensor, fboEdge, w, h, stepScale = 1.25f * baseScale)
+
+            // 4B. For NEON RIM: build a real 3-Pass Half-Res Optical Neon Glow Pyramid from clean contours (zero flat marker look!)
+            var texAuxSlot = texTensor
+            if (effectId == "neon_edge") {
+                val bw = (w / 2).coerceAtLeast(160)
+                val bh = (h / 2).coerceAtLeast(160)
+                val (fboN1, texN1) = createFboTexture(bw, bh).also { fboIds.add(it.first); texIds.add(it.second) }
+                val (fboN2, texN2) = createFboTexture(bw, bh).also { fboIds.add(it.first); texIds.add(it.second) }
+                runSeparableBlurPass(texEdge, fboN2, fboN1, texN2, bw, bh, radiusScale = 2.6f)
+                runSeparableBlurPass(texN1, fboN2, fboN1, texN2, bw, bh, radiusScale = 6.2f)
+                runSeparableBlurPass(texN1, fboN2, fboN1, texN2, bw, bh, radiusScale = 11.5f)
+                texAuxSlot = texN1
+            }
 
             // 5. Medium Physics Composite (Zero-Haze Impasto / Watercolor Pooling / Diagonal Charcoal / Bold Woodcut / etc.)
             val artStyle = when (effectId) {
@@ -586,7 +625,7 @@ class ProGpuPhotoRenderer(private val context: Context) {
             GLES20.glUseProgram(progArtComposite)
             bindTex(0, texOrig, progArtComposite, "uTexOrig")
             bindTex(1, texB, progArtComposite, "uTexPaint")
-            bindTex(2, texTensor, progArtComposite, "uTexTensor")
+            bindTex(2, texAuxSlot, progArtComposite, "uTexTensor")
             bindTex(3, texEdge, progArtComposite, "uTexEdge")
             GLES20.glUniform1i(GLES20.glGetUniformLocation(progArtComposite, "uArtStyle"), artStyle)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(progArtComposite, "uIntensity"), intensity)
@@ -648,6 +687,10 @@ class ProGpuPhotoRenderer(private val context: Context) {
                 "beauty_face_light" -> 15
                 "beauty_makeup" -> 16
                 "beauty_glow" -> 17
+                "motion_blur" -> 18
+                "long_exposure" -> 19
+                "double_exposure" -> 20
+                "cyber_glitch" -> 21
                 else -> 0
             }
 
@@ -655,7 +698,7 @@ class ProGpuPhotoRenderer(private val context: Context) {
             var texMask = texOrig
             var hasSubjectMask = 0f
 
-            if (subjectMaskBitmap != null && !subjectMaskBitmap.isRecycled && (optMode == 3)) {
+            if (subjectMaskBitmap != null && !subjectMaskBitmap.isRecycled && (optMode == 3 || optMode == 18 || optMode == 19)) {
                 texMask = uploadBitmapTexture(subjectMaskBitmap).also { texIds.add(it) }
                 hasSubjectMask = 1f
             }
@@ -668,20 +711,21 @@ class ProGpuPhotoRenderer(private val context: Context) {
                 val (fboH2, texH2) = createFboTexture(bw, bh).also { fboIds.add(it.first); texIds.add(it.second) }
 
                 if (optMode == 2) {
-                    // Anamorphic Cinema Streak Extraction (honors THRESH p1, LENGTH p2, BLUE<->GOLD HUE p3)
-                    val flareThresh = (0.90f - p1 * 0.28f).coerceIn(0.55f, 0.92f)
-                    val lenScale = (0.55f + p2 * 1.05f)
-                    val tintR = 0.25f + p3 * 1.15f
-                    val tintG = 0.84f + p3 * 0.22f
-                    val tintB = 1.40f - p3 * 1.05f
+                    // MASTER PANAVISION ANAMORPHIC STREAK PYRAMID (Strict Specular Peak Extraction + Pure Horizontal 4-Pass Cinema Wings!)
+                    val flareThresh = (0.96f - p1 * 0.22f).coerceIn(0.72f, 0.96f)
+                    val lenScale = (0.45f + p2 * 1.25f)
+                    val tintR = 0.20f + p3 * 1.25f
+                    val tintG = 0.78f + p3 * 0.24f
+                    val tintB = 1.48f - p3 * 1.18f
                     runHighlightExtractPass(texOrig, fboH1, bw, bh, threshold = flareThresh, tintR = tintR, tintG = tintG, tintB = tintB)
-                    runDirectionalBlurPass(texH1, fboH2, bw, bh, 5.0f * lenScale, 0f)
-                    runDirectionalBlurPass(texH2, fboH1, bw, bh, 11.0f * lenScale, 0f)
-                    runDirectionalBlurPass(texH1, fboH2, bw, bh, 18.0f * lenScale, 0.35f)
-                    texAux = texH2
+                    runDirectionalBlurPass(texH1, fboH2, bw, bh, 4.0f * lenScale, 0f)
+                    runDirectionalBlurPass(texH2, fboH1, bw, bh, 10.5f * lenScale, 0f)
+                    runDirectionalBlurPass(texH1, fboH2, bw, bh, 21.0f * lenScale, 0f)
+                    runDirectionalBlurPass(texH2, fboH1, bw, bh, 34.0f * lenScale, 0f)
+                    texAux = texH1
                 } else {
                     // Cinestill 800T / Super 8 Halation Pyramid (honors THRESH p1, SPREAD p2, MIST<->RED p3)
-                    val haloThresh = if (optMode == 1) (0.86f - p1 * 0.30f).coerceIn(0.50f, 0.88f) else 0.70f
+                    val haloThresh = if (optMode == 1) (0.90f - p1 * 0.28f).coerceIn(0.56f, 0.92f) else 0.70f
                     val spreadScale = if (optMode == 1) (0.55f + p2 * 0.95f) else 1.0f
                     val warmDial = if (optMode == 1) p3 else 0.78f
                     val tintR = 1.05f + warmDial * 0.42f
@@ -691,15 +735,94 @@ class ProGpuPhotoRenderer(private val context: Context) {
                     runSeparableBlurPass(texH1, fboH2, fboH1, texH2, bw, bh, radiusScale = 2.8f * spreadScale)
                     runSeparableBlurPass(texH1, fboH2, fboH1, texH2, bw, bh, radiusScale = 5.8f * spreadScale)
                     runSeparableBlurPass(texH1, fboH2, fboH1, texH2, bw, bh, radiusScale = 9.5f * spreadScale)
-                    texAux = texH1
+                texAux = texH1
                 }
+            } else if (optMode == 3) {
+                // Multi-Pass Half-Res Optical Pre-Blur Pyramid for Creamy Ring-Free f/1.4 DSLR Portrait Bokeh (honors BLUR p0 & RADIUS p1)
+                val bw = (w / 2).coerceAtLeast(160)
+                val bh = (h / 2).coerceAtLeast(160)
+                val (fboH1, texH1) = createFboTexture(bw, bh).also { fboIds.add(it.first); texIds.add(it.second) }
+                val (fboH2, texH2) = createFboTexture(bw, bh).also { fboIds.add(it.first); texIds.add(it.second) }
+                val aperture = (0.55f + p1 * 1.25f) * (0.45f + p0 * 0.65f)
+                runSeparableBlurPass(texOrig, fboH2, fboH1, texH2, bw, bh, radiusScale = 2.6f * aperture)
+                runSeparableBlurPass(texH1, fboH2, fboH1, texH2, bw, bh, radiusScale = 4.6f * aperture)
+                texAux = texH1
+            } else if (optMode == 4) {
+                // Multi-Pass Half-Res Optical Blur Pyramid for Deep Creamy Miniature Tilt-Shift Lens Melt (honors BLUR p0)
+                val bw = (w / 2).coerceAtLeast(160)
+                val bh = (h / 2).coerceAtLeast(160)
+                val (fboH1, texH1) = createFboTexture(bw, bh).also { fboIds.add(it.first); texIds.add(it.second) }
+                val (fboH2, texH2) = createFboTexture(bw, bh).also { fboIds.add(it.first); texIds.add(it.second) }
+                val tiltAmt = 0.65f + p0 * 1.45f
+                runSeparableBlurPass(texOrig, fboH2, fboH1, texH2, bw, bh, radiusScale = 2.8f * tiltAmt)
+                runSeparableBlurPass(texH1, fboH2, fboH1, texH2, bw, bh, radiusScale = 5.2f * tiltAmt)
+                texAux = texH1
+            } else if (optMode == 12) {
+                // Multi-Pass Half-Res Optical Blur Pyramid for 100mm f/2.8 Macro Shallow Depth-of-Field Melt (honors STRENGTH p0)
+                val bw = (w / 2).coerceAtLeast(160)
+                val bh = (h / 2).coerceAtLeast(160)
+                val (fboH1, texH1) = createFboTexture(bw, bh).also { fboIds.add(it.first); texIds.add(it.second) }
+                val (fboH2, texH2) = createFboTexture(bw, bh).also { fboIds.add(it.first); texIds.add(it.second) }
+                val macroAmt = 0.65f + p0 * 1.45f
+                runSeparableBlurPass(texOrig, fboH2, fboH1, texH2, bw, bh, radiusScale = 2.6f * macroAmt)
+                runSeparableBlurPass(texH1, fboH2, fboH1, texH2, bw, bh, radiusScale = 4.8f * macroAmt)
+                texAux = texH1
+            } else if (optMode == 18) {
+                // 4-Pass Multi-Scale Directional Cinema Speed Streak Pyramid for Action Pan / Shutter-Drag Motion Blur (honors INTENSE p0, SPREAD p1, ANGLE p2, SMOOTH p3)
+                val bw = (w / 2).coerceAtLeast(160)
+                val bh = (h / 2).coerceAtLeast(160)
+                val (fboH1, texH1) = createFboTexture(bw, bh).also { fboIds.add(it.first); texIds.add(it.second) }
+                val (fboH2, texH2) = createFboTexture(bw, bh).also { fboIds.add(it.first); texIds.add(it.second) }
+                val angRad = Math.toRadians(((p2 - 0.5f) * 180f).toDouble())
+                val dx = Math.cos(angRad).toFloat()
+                val dy = Math.sin(angRad).toFloat()
+                val spreadScale = (0.45f + p1 * 1.45f) * (0.40f + p0 * 0.85f) * (0.72f + p3 * 0.62f)
+                runDirectionalBlurPass(texOrig, fboH1, bw, bh, dx * 3.0f * spreadScale, dy * 3.0f * spreadScale)
+                runDirectionalBlurPass(texH1, fboH2, bw, bh, dx * 6.8f * spreadScale, dy * 6.8f * spreadScale)
+                runDirectionalBlurPass(texH2, fboH1, bw, bh, dx * 12.5f * spreadScale, dy * 12.5f * spreadScale)
+                runDirectionalBlurPass(texH1, fboH2, bw, bh, dx * 20.0f * spreadScale, dy * 20.0f * spreadScale)
+                texAux = texH2
+            } else if (optMode == 19) {
+                // Multi-Pass Real Highlight Light-Trail & Atmospheric Bloom Pyramid for DSLR Long Exposure (honors TRAIL p0, THRESH p1, SMOOTH p2, GLOW p3)
+                val bw = (w / 2).coerceAtLeast(160)
+                val bh = (h / 2).coerceAtLeast(160)
+                val (fboH1, texH1) = createFboTexture(bw, bh).also { fboIds.add(it.first); texIds.add(it.second) }
+                val (fboH2, texH2) = createFboTexture(bw, bh).also { fboIds.add(it.first); texIds.add(it.second) }
+                val hiThresh = (0.90f - p1 * 0.34f).coerceIn(0.48f, 0.90f)
+                val trailLen = (0.55f + p0 * 1.20f)
+                val glowSpread = (0.55f + p3 * 1.15f)
+                // Extract ONLY real bright scene highlights (natural warm-neutral fidelity, zero fake stripes!)
+                runHighlightExtractPass(texOrig, fboH1, bw, bh, threshold = hiThresh, tintR = 1.06f, tintG = 1.02f, tintB = 0.96f)
+                // Stretch extracted highlights into long silky luminous light trails + soft dreamy bloom
+                runDirectionalBlurPass(texH1, fboH2, bw, bh, 4.5f * trailLen, 0.5f * trailLen)
+                runDirectionalBlurPass(texH2, fboH1, bw, bh, 11.5f * trailLen, 1.2f * trailLen)
+                runDirectionalBlurPass(texH1, fboH2, bw, bh, 20.0f * trailLen, 2.0f * trailLen)
+                runSeparableBlurPass(texH2, fboH1, fboH2, texH1, bw, bh, radiusScale = 3.2f * glowSpread)
+                texAux = texH2
+            } else if (optMode == 20) {
+                // Soft-Focus Dreamy Ghost Exposure Layer for 35mm Analog Double Exposure (zero harsh copy-paste edges!)
+                val bw = (w / 2).coerceAtLeast(160)
+                val bh = (h / 2).coerceAtLeast(160)
+                val (fboH1, texH1) = createFboTexture(bw, bh).also { fboIds.add(it.first); texIds.add(it.second) }
+                val (fboH2, texH2) = createFboTexture(bw, bh).also { fboIds.add(it.first); texIds.add(it.second) }
+                runSeparableBlurPass(texOrig, fboH2, fboH1, texH2, bw, bh, radiusScale = 1.9f)
+                runSeparableBlurPass(texH1, fboH2, fboH1, texH2, bw, bh, radiusScale = 3.4f)
+                texAux = texH1
             } else if (optMode == 14 || optMode == 16 || optMode == 17) {
-                // Edge-Preserving Skin Bilateral Pass for Studio Beauty (melts pores while preserving eyes/hair/lashes!)
+                // Calibrated Resolution-Independent Edge-Preserving Skin Bilateral Pass (1:1 matched to live preview)
                 val (fboB1, texB1) = createFboTexture(w, h).also { fboIds.add(it.first); texIds.add(it.second) }
                 val (fboB2, texB2) = createFboTexture(w, h).also { fboIds.add(it.first); texIds.add(it.second) }
-                val baseScale = (Math.min(w, h) / 960f).coerceIn(0.85f, 2.40f)
-                val sp = (if (optMode == 14) (2.1f + p0 * 1.4f) else 1.8f) * baseScale
-                val sc = if (optMode == 14) (0.095f + p0 * 0.055f) else 0.105f
+                val baseScale = (Math.min(w, h) / 1080f).coerceIn(0.75f, 3.00f)
+                val sp = when (optMode) {
+                    14 -> (1.65f + p0 * 1.45f) * baseScale
+                    17 -> (1.75f + p0 * 1.15f) * baseScale
+                    else -> 1.85f * baseScale
+                }
+                val sc = when (optMode) {
+                    14 -> 0.080f + p0 * 0.060f
+                    17 -> 0.095f + p0 * 0.040f
+                    else -> 0.095f
+                }
                 runBilateralPass(texOrig, fboB1, w, h, 1f, 0f, sigmaSpace = sp, sigmaColor = sc)
                 runBilateralPass(texB1, fboB2, w, h, 0f, 1f, sigmaSpace = sp, sigmaColor = sc)
                 texAux = texB2
@@ -722,6 +845,57 @@ class ProGpuPhotoRenderer(private val context: Context) {
             }
 
             drawQuad(progOpticalComposite, flipY = false)
+            readFboToBitmap(w, h)
+        } finally {
+            deleteGlResources(fboIds, texIds)
+            if (ownsWork && !workBmp.isRecycled) workBmp.recycle()
+        }
+    }
+
+    // =========================================================================
+    // ENGINE D: CINEMA VOLUMETRIC NATURE SUITE (SUNBEAMS, RAIN, SNOW, MIST, FIREFLIES)
+    // =========================================================================
+    private fun renderProNature(
+        sourceBitmap: Bitmap,
+        effectId: String,
+        intensity: Float,
+        styleParams: FloatArray
+    ): Bitmap? = runOnGlSync {
+        val (w, h, workBmp, ownsWork) = prepareWorkBitmap(sourceBitmap)
+        val texIds = mutableListOf<Int>()
+        val fboIds = mutableListOf<Int>()
+        try {
+            val texOrig = uploadBitmapTexture(workBmp).also { texIds.add(it) }
+            val (fboOut, texOut) = createFboTexture(w, h).also { fboIds.add(it.first); texIds.add(it.second) }
+
+            val natureMode = when (effectId) {
+                "nature_sunbeams" -> 1
+                "nature_rain" -> 2
+                "nature_snow" -> 3
+                "nature_mist" -> 4
+                "nature_fireflies" -> 5
+                else -> 0
+            }
+
+            val p0 = styleParams.getOrElse(0) { intensity }.coerceIn(0f, 1f)
+            val p1 = styleParams.getOrElse(1) { 0.50f }.coerceIn(0f, 1f)
+            val p2 = styleParams.getOrElse(2) { 0.50f }.coerceIn(0f, 1f)
+            val p3 = styleParams.getOrElse(3) { 0.50f }.coerceIn(0f, 1f)
+
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboOut)
+            GLES20.glViewport(0, 0, w, h)
+            GLES20.glUseProgram(progNatureComposite)
+            bindTex(0, texOrig, progNatureComposite, "uTexOrig")
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(progNatureComposite, "uNatureMode"), natureMode)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(progNatureComposite, "uIntensity"), intensity)
+            GLES20.glUniform2f(GLES20.glGetUniformLocation(progNatureComposite, "uTexSize"), w.toFloat(), h.toFloat())
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(progNatureComposite, "uSeed"), ((System.nanoTime() and 0xFFFFL) / 65535f))
+            val locStyle = GLES20.glGetUniformLocation(progNatureComposite, "uStyleParams")
+            if (locStyle >= 0) {
+                GLES20.glUniform4f(locStyle, p0, p1, p2, p3)
+            }
+
+            drawQuad(progNatureComposite, flipY = false)
             readFboToBitmap(w, h)
         } finally {
             deleteGlResources(fboIds, texIds)
@@ -1581,12 +1755,15 @@ class ProGpuPhotoRenderer(private val context: Context) {
             float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
 
             float skinMaskOf(vec3 c) {
-                float rGb = smoothstep(0.03, 0.18, c.r - c.b);
-                float rGg = smoothstep(-0.015, 0.14, c.r - c.g);
-                float gGb = smoothstep(-0.02, 0.12, c.g - c.b);
+                // Precision YCbCr + Chromatic Skin Ellipse (rejects beige walls, blue shirts, grey beard & dark hair)
                 float lum = luma(c);
-                float lumOk = smoothstep(0.14, 0.28, lum) * (1.0 - smoothstep(0.84, 0.96, lum));
-                return clamp(rGb * rGg * gGb * lumOk, 0.0, 1.0);
+                float cb = -0.168736 * c.r - 0.331264 * c.g + 0.500000 * c.b + 0.5;
+                float cr =  0.500000 * c.r - 0.418688 * c.g - 0.081312 * c.b + 0.5;
+                float cbM = smoothstep(0.28, 0.36, cb) * (1.0 - smoothstep(0.475, 0.525, cb));
+                float crM = smoothstep(0.528, 0.558, cr) * (1.0 - smoothstep(0.675, 0.725, cr));
+                float rDom = smoothstep(0.025, 0.095, c.r - c.g) * smoothstep(0.055, 0.15, c.r - c.b);
+                float lumOk = smoothstep(0.10, 0.24, lum) * (1.0 - smoothstep(0.84, 0.96, lum));
+                return clamp(cbM * crM * rDom * lumOk, 0.0, 1.0);
             }
 
             float analogGrain(vec2 uv, float seed) {
@@ -1594,6 +1771,12 @@ class ProGpuPhotoRenderer(private val context: Context) {
                 float n1 = fract(sin(dot(p + seed * 19.3, vec2(127.1, 311.7))) * 43758.5453);
                 float n2 = fract(sin(dot(p * 0.54 - seed * 11.1, vec2(269.5, 183.3))) * 43758.5453);
                 return (n1 * 0.62 + n2 * 0.38) - 0.5;
+            }
+
+            float hash21(vec2 p) {
+                p = fract(p * vec2(123.34, 456.21));
+                p += dot(p, p + 45.32);
+                return fract(p.x * p.y);
             }
 
             // 37-Tap Golden-Angle Optical Disc Bokeh with Specular Highlight Expansion (creamy f/1.4 bokeh orbs!)
@@ -1615,66 +1798,177 @@ class ProGpuPhotoRenderer(private val context: Context) {
                 return pow(clamp(acc / max(wSum, 0.001), 0.0001, 1.0), vec3(1.0 / 2.4));
             }
 
+            // Dedicated 48-Tap Mask-Aware f/1.4 Optical Disc Bokeh for Portrait Mode (ZERO shoulder halo bleed + creamy deep melt + glowing bokeh orbs!)
+            vec3 portraitDiscBokeh(vec2 uv, float maxRadiusPx, float specPop, float useMask) {
+                vec2 invSize = 1.0 / uTexSize;
+                vec3 acc = vec3(0.0);
+                float wSum = 0.0;
+                float goldenAngle = 2.39996323;
+                for (int i = 0; i < 48; i++) {
+                    float fi = float(i);
+                    float normR = sqrt((fi + 0.5) / 48.0);
+                    float r = normR * maxRadiusPx;
+                    float ang = fi * goldenAngle;
+                    vec2 sUv = clamp(uv + vec2(cos(ang), sin(ang)) * r * invSize, 0.0, 1.0);
+                    float bgWeight = 1.0;
+                    float auxMix = 0.62;
+                    if (useMask > 0.5) {
+                        float sSubj = texture2D(uTexMask, sUv).a;
+                        // Reject foreground subject pixels when blurring background -> eliminates dark hair / shirt halo bleed!
+                        bgWeight = mix(1.0, 0.04, smoothstep(0.32, 0.70, sSubj));
+                        // Use deep silky pyramid texture cleanly away from subject edge, sharp orig near edge
+                        auxMix = (1.0 - smoothstep(0.18, 0.55, sSubj)) * 0.68;
+                    }
+                    vec3 sOrig = texture2D(uTexOrig, sUv).rgb;
+                    vec3 sAux = texture2D(uTexAux, sUv).rgb;
+                    vec3 s = clamp(mix(sOrig, sAux, auxMix), 0.001, 1.0);
+                    float sLum = luma(s);
+                    float specW = 1.0 + pow(sLum, 3.4) * (2.5 + specPop * 7.2);
+                    float w = bgWeight * specW;
+                    acc += pow(s, vec3(2.4)) * w;
+                    wSum += w;
+                }
+                return pow(clamp(acc / max(wSum, 0.0001), 0.0001, 1.0), vec3(1.0 / 2.4));
+            }
+
             void main() {
+                vec2 invSize = 1.0 / max(uTexSize, vec2(1.0));
                 vec3 orig = texture2D(uTexOrig, vUv).rgb;
                 vec3 outC = orig;
 
                 if (uOptMode == 1) {
-                    // Cinestill 800T Real Highlight Halation Bloom (honors THRESH, SPREAD, MIST<->RED warmth)
+                    // MASTER CINESTILL 800T / PRO-MIST HALATION (Edge-Wrapping Coral-Red Backscatter + Creamy Highlight Shoulder Roll-Off!)
                     vec3 halo = texture2D(uTexAux, vUv).rgb;
-                    outC = 1.0 - (1.0 - orig) * (1.0 - clamp(halo * (1.35 * uIntensity), 0.0, 0.94));
-                    vec3 warmTint = mix(vec3(0.10, 0.10, 0.11), vec3(0.20, 0.045, 0.012), uStyleParams.w);
-                    outC = clamp(outC + halo * warmTint * uIntensity, 0.0, 1.0);
+                    float origLum = luma(orig);
+                    // Full dreamy glow wrapping into hair, shadows & high-contrast edges while preventing uniform white walls from blowing out flat
+                    float edgeWrap = 1.0 - smoothstep(0.76, 0.98, origLum) * 0.50;
+                    vec3 haloScaled = clamp(halo * (1.20 * uIntensity * edgeWrap), 0.0, 0.88);
+                    vec3 screened = 1.0 - (1.0 - orig) * (1.0 - haloScaled);
+                    // Cinestill ruby-coral dye backscatter into darker bordering edges (WARMTH: 0% neutral Pro-Mist <-> 100% Cinestill 800T red)
+                    vec3 dyeTint = mix(vec3(0.08, 0.08, 0.09), vec3(0.24, 0.052, 0.014), uStyleParams.w);
+                    float dyeMask = 1.0 - smoothstep(0.60, 0.94, origLum);
+                    vec3 hFinal = screened + halo * dyeTint * uIntensity * (0.42 + 0.58 * dyeMask);
+                    // Gentle filmic shoulder compression so bright highlights stay creamy & luminous
+                    hFinal = hFinal / (vec3(1.0) + max(hFinal - vec3(0.88), vec3(0.0)) * 0.65);
+                    outC = clamp(hFinal, 0.0, 1.0);
                 } else if (uOptMode == 2) {
-                    // Optical Anamorphic Lens Flare from real light sources (honors THRESH, LENGTH, BLUE<->GOLD hue)
-                    vec3 streak = texture2D(uTexAux, vUv).rgb;
-                    outC = 1.0 - (1.0 - orig) * (1.0 - clamp(streak * (1.55 * uIntensity), 0.0, 0.95));
+                    // MASTER PANAVISION ANAMORPHIC LENS FLARE (Crisp White-Hot Horizontal Core + Silky Blue<->Gold Wings + Zero White-Wall Fog!)
+                    float th = clamp(0.96 - uStyleParams.y * 0.22, 0.72, 0.96);
+                    float shortS = max(min(uTexSize.x, uTexSize.y), 1.0);
+                    float coreSpan = shortS * (0.045 + uStyleParams.z * 0.16);
+                    vec2 stepUv = vec2((coreSpan / 8.0) * invSize.x, 0.0);
+                    vec3 coreAcc = vec3(0.0);
+                    float coreW = 0.0;
+                    for (int k = -8; k <= 8; k++) {
+                        float fk = float(k);
+                        vec3 sp = texture2D(uTexOrig, clamp(vUv + stepUv * fk, 0.0, 1.0)).rgb;
+                        float br = smoothstep(th, min(0.995, th + 0.14), luma(sp));
+                        float env = exp(-(fk * fk) / 18.0);
+                        coreAcc += sp * (br * br * br) * env;
+                        coreW += env;
+                    }
+                    vec3 wing = texture2D(uTexAux, vUv).rgb;
+                    vec3 fTint = mix(vec3(0.20, 0.78, 1.48), vec3(1.45, 0.94, 0.26), uStyleParams.w);
+                    vec3 coreTint = mix(fTint, vec3(1.15, 1.15, 1.18), 0.45);
+                    vec3 needle = (coreAcc / max(coreW * 0.32, 0.0001)) * coreTint;
+                    // Guard against tinting uniform flat white walls while letting intense streaks blaze cleanly across dark/midtone areas
+                    float wingGuard = 1.0 - smoothstep(0.82, 0.99, luma(orig)) * 0.48;
+                    vec3 totalFlare = (wing * (1.28 * wingGuard) + needle * 0.95) * uIntensity;
+                    vec3 screened = 1.0 - (1.0 - orig) * (1.0 - clamp(totalFlare, 0.0, 0.92));
+                    // Gentle filmic highlight shoulder roll-off
+                    screened = screened / (vec3(1.0) + max(screened - vec3(0.90), vec3(0.0)) * 0.55);
+                    outC = clamp(screened, 0.0, 1.0);
                 } else if (uOptMode == 3) {
-                    // Portrait / Video Optical Disc Bokeh (MediaPipe Subject Mask aware + honors RADIUS p1, SOFT p2, GLOW p3)
+                    // MASTER DSLR f/1.4 PORTRAIT BOKEH (Mask-Aware Halo-Free Blur + Full RADIUS Aperture + SOFT Feather + GLOW Specular Orbs)
                     float blurFactor;
+                    float apertureRadius;
                     if (uHasMask > 0.5) {
                         float subj = texture2D(uTexMask, vUv).a;
-                        float edgeSoft = 0.25 + uStyleParams.z * 0.45;
-                        blurFactor = smoothstep(0.68, max(0.08, 0.68 - edgeSoft), subj);
+                        float edgeSoft = 0.14 + uStyleParams.z * 0.40;
+                        blurFactor = smoothstep(0.72, max(0.08, 0.72 - edgeSoft), subj);
+                        // RADIUS dial now controls true lens aperture f/4.0 -> f/1.2 in AI Portrait mode!
+                        apertureRadius = min(uTexSize.x, uTexSize.y) * (0.018 + uStyleParams.y * 0.042) * uIntensity;
                     } else {
-                        float focusR = 0.14 + uStyleParams.y * 0.26;
-                        float feather = 0.18 + uStyleParams.z * 0.34;
+                        float focusR = 0.13 + uStyleParams.y * 0.26;
+                        float feather = 0.16 + uStyleParams.z * 0.34;
                         float d = length((vUv - vec2(0.5, 0.44)) * vec2(1.0, 1.12));
                         blurFactor = smoothstep(focusR, focusR + feather, d);
+                        apertureRadius = min(uTexSize.x, uTexSize.y) * (0.022 + uStyleParams.y * 0.032) * uIntensity;
                     }
-                    float maxR = min(uTexSize.x, uTexSize.y) * 0.022 * uIntensity;
-                    vec3 bokeh = specularDiscBokeh(vUv, maxR * blurFactor, uStyleParams.w);
-                    outC = mix(orig, bokeh, clamp(blurFactor * uIntensity, 0.0, 1.0));
+                    if (blurFactor > 0.005) {
+                        vec3 bokeh = portraitDiscBokeh(vUv, apertureRadius * (0.35 + 0.65 * blurFactor), uStyleParams.w, uHasMask);
+                        // Subtle creamy background highlight lift from GLOW dial
+                        float bHi = smoothstep(0.66, 0.96, luma(bokeh)) * uStyleParams.w * 0.14 * blurFactor;
+                        bokeh = clamp(bokeh + vec3(bHi), 0.0, 1.0);
+                        outC = mix(orig, bokeh, clamp(blurFactor * (0.45 + 0.55 * uIntensity), 0.0, 1.0));
+                    } else {
+                        outC = orig;
+                    }
                 } else if (uOptMode == 4) {
-                    // Optical Tilt-Shift Miniature Lens (honors BAND p1, POS p2, ANGLE p3)
-                    float ang = (uStyleParams.w - 0.5) * 1.5708;
-                    vec2 p = vUv - vec2(0.5, clamp(uStyleParams.z, 0.15, 0.85));
-                    float bandDist = abs(p.y * cos(ang) - p.x * sin(ang));
-                    float halfBand = 0.06 + uStyleParams.y * 0.18;
-                    float blurFactor = smoothstep(halfBand, halfBand + 0.22, bandDist);
-                    float maxR = min(uTexSize.x, uTexSize.y) * 0.020 * uIntensity;
-                    vec3 bokeh = specularDiscBokeh(vUv, maxR * blurFactor, 0.55);
-                    vec3 blended = mix(orig, bokeh, blurFactor);
+                    // MASTER OPTICAL TILT-SHIFT MINIATURE LENS (Multi-Pass Creamy Lens Melt + Aspect-True ANGLE + Crisp BAND & POS!)
+                    float ang = (uStyleParams.w - 0.5) * 3.14159;
+                    float shortS = max(min(uTexSize.x, uTexSize.y), 1.0);
+                    vec2 aspect = uTexSize / shortS;
+                    vec2 p = (vUv - vec2(0.5, clamp(uStyleParams.z, 0.12, 0.88))) * aspect;
+                    float bandDist = abs(p.y * cos(ang) - p.x * sin(ang)) / max(aspect.y, 1.0);
+                    float halfBand = 0.045 + uStyleParams.y * 0.16;
+                    float feather = 0.12 + uStyleParams.y * 0.07;
+                    float blurFactor = smoothstep(halfBand, halfBand + feather, bandDist);
+                    vec3 blended = orig;
+                    if (blurFactor > 0.005) {
+                        float maxR = shortS * 0.042 * uIntensity * (0.35 + 0.65 * blurFactor);
+                        // Combine creamy multi-pass half-res pyramid (uTexAux) with specular disc bokeh -> deep ring-free lens melt!
+                        vec3 discB = portraitDiscBokeh(vUv, maxR, 0.65, 0.0);
+                        vec3 deepPyr = texture2D(uTexAux, vUv).rgb;
+                        vec3 creamyTilt = mix(discB, deepPyr, clamp(blurFactor * 0.45, 0.0, 0.45));
+                        blended = mix(orig, creamyTilt, clamp(blurFactor * (0.45 + 0.55 * uIntensity), 0.0, 1.0));
+                    }
+                    // Iconic miniature toy-world vibrance & crisp micro-contrast pop
                     float lg = luma(blended);
-                    outC = clamp(mix(vec3(lg), blended, 1.0 + 0.22 * uIntensity), 0.0, 1.0);
+                    vec3 vivid = mix(vec3(lg), blended, 1.0 + 0.24 * uIntensity);
+                    outC = clamp((vivid - 0.5) * (1.0 + 0.08 * uIntensity) + 0.5, 0.0, 1.0);
                 } else if (uOptMode == 5) {
-                    // Real Corner-Weighted Radial Prism Dispersion (honors SPLIT p1, AXIS p2, RAINBOW p3)
-                    vec2 d = vUv - 0.5;
-                    float rad = length(d);
+                    // MASTER K9 OPTICAL CRYSTAL PRISM (Center-Safe 5-Band Spectral Dispersion + Angled Glass Facet Refraction + Rainbow Bevel Caustics!)
+                    vec2 d = vUv - vec2(0.5, 0.46);
+                    float rad = length(d * vec2(1.05, 1.0));
+                    float edgeZone = smoothstep(0.16, 0.56, rad);
                     float axisAng = (uStyleParams.z - 0.5) * 3.14159;
                     vec2 axisVec = vec2(cos(axisAng), sin(axisAng));
-                    vec2 dir = mix(d, axisVec * (0.28 + rad * 0.75), 0.55) * ((0.012 + uStyleParams.y * 0.032) * uIntensity * (0.35 + rad * 1.4));
-                    float r = texture2D(uTexOrig, clamp(vUv + dir * 1.15, 0.0, 1.0)).r;
-                    float y = texture2D(uTexOrig, clamp(vUv + dir * 0.55, 0.0, 1.0)).r * 0.35 +
-                              texture2D(uTexOrig, clamp(vUv + dir * 0.55, 0.0, 1.0)).g * 0.65;
-                    float g = texture2D(uTexOrig, vUv).g;
-                    float c = texture2D(uTexOrig, clamp(vUv - dir * 0.55, 0.0, 1.0)).g * 0.5 +
-                              texture2D(uTexOrig, clamp(vUv - dir * 0.55, 0.0, 1.0)).b * 0.5;
-                    float b = texture2D(uTexOrig, clamp(vUv - dir * 1.15, 0.0, 1.0)).b;
-                    vec3 spec = vec3(r * 0.78 + y * 0.22, g * 0.72 + y * 0.14 + c * 0.14, b * 0.78 + c * 0.22);
-                    float rainbowLift = 0.06 + uStyleParams.w * 0.22;
-                    vec3 prismSheen = vec3(0.5 + 0.5 * sin(rad * 14.0), 0.5 + 0.5 * sin(rad * 14.0 + 2.1), 0.5 + 0.5 * sin(rad * 14.0 + 4.2));
-                    outC = clamp(spec * 1.04 + prismSheen * smoothstep(0.24, 0.68, rad) * rainbowLift * uIntensity, 0.0, 1.0);
+                    vec2 perpVec = vec2(-axisVec.y, axisVec.x);
+
+                    // 1. Center-safe 5-band wavelength dispersion (face stays razor-sharp while outer edges split optically!)
+                    vec2 dispDir = mix(d, axisVec * (0.30 + rad * 0.72), 0.52) * ((0.006 + uStyleParams.y * 0.030) * uIntensity * (0.12 + edgeZone * 1.38));
+                    float r = texture2D(uTexOrig, clamp(vUv + dispDir * 1.20, 0.0, 1.0)).r;
+                    vec3 sY = texture2D(uTexOrig, clamp(vUv + dispDir * 0.58, 0.0, 1.0)).rgb;
+                    float y = sY.r * 0.38 + sY.g * 0.62;
+                    float g = orig.g;
+                    vec3 sC = texture2D(uTexOrig, clamp(vUv - dispDir * 0.58, 0.0, 1.0)).rgb;
+                    float c = sC.g * 0.52 + sC.b * 0.48;
+                    float b = texture2D(uTexOrig, clamp(vUv - dispDir * 1.20, 0.0, 1.0)).b;
+                    vec3 spec = vec3(r * 0.76 + y * 0.24, g * 0.68 + y * 0.16 + c * 0.16, b * 0.76 + c * 0.24);
+
+                    // 2. Real angled K9 crystal glass facet internal reflection along outer bevel (rotates live with ANGLE dial!)
+                    float facetPos = dot(d, perpVec);
+                    float absFacet = abs(facetPos);
+                    float facetMask = smoothstep(0.20, 0.44, absFacet) * (0.45 + 0.55 * edgeZone);
+                    vec2 refUv = clamp(vUv - perpVec * (facetPos * 0.44) + axisVec * 0.055, 0.0, 1.0);
+                    vec2 refSplit = axisVec * ((0.008 + uStyleParams.y * 0.018) * uIntensity);
+                    vec3 refCol = vec3(
+                        texture2D(uTexOrig, clamp(refUv + refSplit, 0.0, 1.0)).r,
+                        texture2D(uTexOrig, refUv).g,
+                        texture2D(uTexOrig, clamp(refUv - refSplit, 0.0, 1.0)).b
+                    );
+                    vec3 glassMix = mix(spec, 1.0 - (1.0 - spec) * (1.0 - refCol * 0.48), facetMask * (0.28 + uStyleParams.w * 0.46) * uIntensity);
+
+                    // 3. Highlight-reactive spectral rainbow caustic strictly along crystal bevel (never crosses face or tints flat white walls!)
+                    float bevelLine = exp(-pow((absFacet - 0.30) * 11.0, 2.0)) * smoothstep(0.18, 0.46, rad);
+                    float ph = (absFacet - 0.22) * 28.0 + dot(d, axisVec) * 4.0;
+                    vec3 causticRgb = clamp(vec3(0.5) + 0.5 * cos(ph + vec3(0.0, 2.094, 4.188)), 0.0, 1.0);
+                    float brightDrive = 0.42 + 0.58 * luma(refCol);
+                    float wallGuard = 1.0 - smoothstep(0.84, 0.99, luma(orig)) * 0.48;
+                    vec3 causticLight = causticRgb * bevelLine * brightDrive * wallGuard * (0.26 + uStyleParams.w * 0.58) * uIntensity;
+                    vec3 screened = 1.0 - (1.0 - glassMix) * (1.0 - clamp(causticLight, 0.0, 0.78));
+                    outC = mix(orig, clamp(screened, 0.0, 1.0), clamp(uIntensity * 1.05, 0.0, 1.0));
                 } else if (uOptMode == 6) {
                     // Cosine^4 Natural Optical Lens Vignette
                     vec2 d = (vUv - 0.5) * 1.42;
@@ -1807,20 +2101,46 @@ class ProGpuPhotoRenderer(private val context: Context) {
                         outC = clamp(tube * bezel, 0.0, 1.0);
                     }
                 } else if (uOptMode == 12) {
-                    // Macro Lens Optics: Razor-sharp micro-clarity core + creamy radial macro falloff
-                    float coreR = 0.16 + uStyleParams.y * 0.24;
-                    float falloff = 0.16 + uStyleParams.z * 0.30;
-                    float d = length(vUv - vec2(0.5, 0.5));
+                    // MASTER 100MM f/2.8 MACRO LENS OPTICS
+                    // Matching optical close-up magnification + circular aspect-locked sweet-spot + multi-pass creamy DOF melt + tactile macro clarity!
+                    float mZoom = 1.14 + uIntensity * 0.18;
+                    vec2 mUv = clamp((vUv - 0.5) / mZoom + 0.5, 0.0, 1.0);
+                    vec3 mOrig = texture2D(uTexOrig, mUv).rgb;
+
+                    float shortS = max(min(uTexSize.x, uTexSize.y), 1.0);
+                    float resScale = clamp(shortS / 860.0, 0.85, 2.75);
+                    vec2 aspect = uTexSize / shortS;
+                    float d = length((vUv - vec2(0.5, 0.5)) * aspect);
+                    float coreR = 0.12 + uStyleParams.y * 0.24;
+                    float falloff = 0.12 + uStyleParams.z * 0.22;
                     float blurFactor = smoothstep(coreR, coreR + falloff, d);
-                    float maxR = min(uTexSize.x, uTexSize.y) * 0.018 * uIntensity;
-                    vec3 bokeh = specularDiscBokeh(vUv, maxR * blurFactor, 0.65);
+
+                    // Resolution-scaled 2-ring micro-clarity inside sharp macro focus core (tactile hair/iris/texture pop!)
                     vec2 inv = 1.0 / uTexSize;
-                    vec3 blurN = (texture2D(uTexOrig, clamp(vUv + vec2(inv.x * 1.5, 0.0), 0.0, 1.0)).rgb +
-                                  texture2D(uTexOrig, clamp(vUv - vec2(inv.x * 1.5, 0.0), 0.0, 1.0)).rgb +
-                                  texture2D(uTexOrig, clamp(vUv + vec2(0.0, inv.y * 1.5), 0.0, 1.0)).rgb +
-                                  texture2D(uTexOrig, clamp(vUv - vec2(0.0, inv.y * 1.5), 0.0, 1.0)).rgb) * 0.25;
-                    vec3 crispCore = clamp(orig + (orig - blurN) * (0.45 + uStyleParams.w * 0.85) * uIntensity, 0.0, 1.0);
-                    outC = mix(crispCore, bokeh, clamp(blurFactor * uIntensity, 0.0, 1.0));
+                    vec2 s1 = inv * (1.6 * resScale);
+                    vec2 s2 = inv * (3.8 * resScale);
+                    vec3 bFine = (texture2D(uTexOrig, clamp(mUv + vec2(s1.x, 0.0), 0.0, 1.0)).rgb +
+                                  texture2D(uTexOrig, clamp(mUv - vec2(s1.x, 0.0), 0.0, 1.0)).rgb +
+                                  texture2D(uTexOrig, clamp(mUv + vec2(0.0, s1.y), 0.0, 1.0)).rgb +
+                                  texture2D(uTexOrig, clamp(mUv - vec2(0.0, s1.y), 0.0, 1.0)).rgb) * 0.25;
+                    vec3 bMed  = (texture2D(uTexOrig, clamp(mUv + vec2( s2.x,  s2.y), 0.0, 1.0)).rgb +
+                                  texture2D(uTexOrig, clamp(mUv + vec2(-s2.x,  s2.y), 0.0, 1.0)).rgb +
+                                  texture2D(uTexOrig, clamp(mUv + vec2( s2.x, -s2.y), 0.0, 1.0)).rgb +
+                                  texture2D(uTexOrig, clamp(mUv + vec2(-s2.x, -s2.y), 0.0, 1.0)).rgb) * 0.25;
+                    float clarityAmt = (0.28 + uStyleParams.w * 0.92) * uIntensity * (1.0 - blurFactor);
+                    vec3 crispCore = clamp(mOrig + (mOrig - bFine) * (clarityAmt * 0.85) + (mOrig - bMed) * (clarityAmt * 0.35), 0.0, 1.0);
+
+                    vec3 macroCol = crispCore;
+                    if (blurFactor > 0.005) {
+                        float maxR = shortS * 0.044 * uIntensity * (0.35 + 0.65 * blurFactor);
+                        vec3 discB = portraitDiscBokeh(mUv, maxR, 0.72, 0.0);
+                        vec3 deepPyr = texture2D(uTexAux, mUv).rgb;
+                        vec3 creamyMacro = mix(discB, deepPyr, clamp(blurFactor * 0.44, 0.0, 0.44));
+                        macroCol = mix(crispCore, creamyMacro, clamp(blurFactor * (0.48 + 0.52 * uIntensity), 0.0, 1.0));
+                    }
+                    // Subtle optical barrel vignette draws focus cleanly into the macro sweet-spot
+                    float mVig = 1.0 - smoothstep(0.42, 0.92, d) * 0.16 * uIntensity;
+                    outC = clamp(macroCol * mVig, 0.0, 1.0);
                 } else if (uOptMode == 13) {
                     // Instant Analog Film Leak (honors INTENSE p0, LEAK p1, AMBER<->ROSE p2, FRAME p3)
                     float edgeBurn = exp(-length((vUv - vec2(0.06, 0.38)) * vec2(1.5, 0.9)) * (3.1 - uStyleParams.y * 1.5));
@@ -1834,56 +2154,413 @@ class ProGpuPhotoRenderer(private val context: Context) {
                     }
                     outC = clamp(leaked, 0.0, 1.0);
                 } else if (uOptMode == 14) {
-                    // BEAUTY 1: Skin-Masked Edge-Preserving Bilateral Smooth + Tone Even + Eye Clarity
+                    // BEAUTY 1: STUDIO SKIN SOFT (Frequency-Separation Smooth + Neutral Even Tone + Translucent Soft Light + Eye/Lash Crisp)
+                    float pSmooth = uStyleParams.x;
+                    float pTone   = uStyleParams.y;
+                    float pSoft   = uStyleParams.z;
+                    float pCrisp  = uStyleParams.w;
                     vec3 smoothC = texture2D(uTexAux, vUv).rgb;
                     float sm = skinMaskOf(orig);
-                    vec3 skinMix = mix(orig, smoothC, sm * uIntensity * (0.55 + uStyleParams.y * 0.35));
-                    // Subtle warm porcelain lift on skin only
-                    skinMix = mix(skinMix, clamp(skinMix * vec3(1.03, 1.015, 0.995) + vec3(0.024 * uStyleParams.z), 0.0, 1.0), sm * uIntensity * 0.65);
-                    // Preserve & crisp non-skin micro-details (eyes, lashes, eyebrows, hair)
-                    vec3 detail = orig - smoothC;
-                    outC = clamp(skinMix + detail * (1.0 - sm * 0.82) * (0.28 + uStyleParams.w * 0.55) * uIntensity, 0.0, 1.0);
-                } else if (uOptMode == 15) {
-                    // BEAUTY 2: Studio Softbox Face Light (BRIGHT p0, WARMTH p1, SHADOW FILL p2, SPARKLE p3)
-                    float d = length((vUv - vec2(0.5, 0.42)) * vec2(1.0, 1.15));
-                    float falloff = exp(-d * d * 2.8);
-                    float lum = luma(orig);
-                    vec3 keyTint = mix(vec3(0.96, 0.98, 1.04), vec3(1.05, 1.01, 0.94), uStyleParams.y);
-                    float fillBoost = (1.0 - smoothstep(0.12, 0.58, lum)) * uStyleParams.z * 0.20 * falloff * uIntensity;
-                    vec3 lit = orig * mix(vec3(1.0), keyTint * (1.0 + 0.16 * uIntensity), falloff) + vec3(fillBoost);
-                    float catchSpk = smoothstep(0.76, 0.96, lum) * falloff * uStyleParams.w * 0.18 * uIntensity;
-                    outC = clamp(lit + vec3(catchSpk), 0.0, 1.0);
-                } else if (uOptMode == 16) {
-                    // BEAUTY 3: Editorial Makeup (LIP TINT p0, ROSE<->BERRY p1, BLUSH p2, EYE DEFINE p3)
-                    vec3 smoothC = texture2D(uTexAux, vUv).rgb;
-                    float sm = skinMaskOf(orig);
-                    vec3 c = mix(orig, smoothC, sm * uIntensity * 0.38);
-                    // Selective lip hue (natural warm pink/red mucosa region)
-                    float lipScore = smoothstep(0.08, 0.24, orig.r - orig.g) * smoothstep(0.05, 0.20, orig.r - orig.b) *
-                                     smoothstep(0.18, 0.40, orig.r) * (1.0 - smoothstep(0.74, 0.90, luma(orig)));
-                    vec3 lipHue = mix(vec3(0.94, 0.34, 0.46), vec3(0.68, 0.14, 0.32), uStyleParams.y);
-                    c = mix(c, mix(c, lipHue * (0.45 + 0.72 * luma(c)), 0.72), lipScore * uIntensity * 0.65);
-                    // Soft cheek blush glow on upper-center skin
-                    float cheekZone = exp(-length((vUv - vec2(0.5, 0.46)) * vec2(1.4, 1.6)) * 2.4) * sm;
-                    c = mix(c, clamp(c * vec3(1.06, 0.95, 0.97) + vec3(0.04, 0.005, 0.015), 0.0, 1.0), cheekZone * uStyleParams.z * uIntensity * 0.55);
-                    // Crisp eye & lash micro-contrast
-                    vec3 detail = orig - smoothC;
-                    c = clamp(c + detail * (1.0 - sm * 0.75) * (0.35 + uStyleParams.w * 0.75) * uIntensity, 0.0, 1.0);
-                    outC = c;
-                } else if (uOptMode == 17) {
-                    // BEAUTY 4: Editorial Dewy Radiance & Sculpt (GLOW p0, CONTOUR p1, CHEEK HI p2, DEWY p3)
-                    vec3 smoothC = texture2D(uTexAux, vUv).rgb;
-                    float sm = skinMaskOf(orig);
-                    float lum = luma(orig);
-                    vec3 c = mix(orig, smoothC, sm * uIntensity * 0.42);
-                    // Warm dewy specular highlight sheen on skin cheekbones
-                    float dewySpec = smoothstep(0.52, 0.88, lum) * sm * (0.14 + uStyleParams.w * 0.24) * uIntensity;
-                    float cheekZone = exp(-length((vUv - vec2(0.5, 0.44)) * vec2(1.2, 1.4)) * 2.1);
-                    c = clamp(c + vec3(1.0, 0.94, 0.86) * (dewySpec + cheekZone * sm * uStyleParams.z * 0.10 * uIntensity), 0.0, 1.0);
-                    // Subtle edge contour sculpt
-                    float rim = smoothstep(0.28, 0.72, length(vUv - vec2(0.5, 0.45)));
-                    c *= (1.0 - rim * uStyleParams.y * 0.16 * uIntensity);
+                    vec3 highFreq = orig - smoothC;
+                    // Retain subtle natural skin micro-pores so high smoothing stays editorial, never plastic/waxy
+                    vec3 microPore = clamp(highFreq, vec3(-0.016), vec3(0.016));
+                    vec3 c = mix(orig, clamp(smoothC + microPore * 0.24, 0.0, 1.0), sm * pSmooth * 0.86);
+                    // EVEN TONE: calm excess reddish blotches + gently harmonize uneven skin luma without pink cast
+                    if (pTone > 0.005) {
+                        float redEx = max(0.0, (c.r - c.g) - 0.140);
+                        c.r = max(0.0, c.r - redEx * pTone * 0.28 * sm);
+                        float cLum = luma(c);
+                        float evenL = mix(cLum, luma(smoothC), pTone * 0.30 * sm);
+                        c *= evenL / max(cLum, 0.001);
+                        float skinMid = 4.0 * cLum * (1.0 - cLum);
+                        c += vec3(0.030, 0.028, 0.023) * skinMid * pTone * sm;
+                    }
+                    // SOFT LIGHT: photographic screen-weighted silk diffusion on skin only (preserves deep blacks)
+                    if (pSoft > 0.005) {
+                        float cLum2 = luma(c);
+                        vec3 silk = (1.0 - c) * c * vec3(0.18, 0.17, 0.15) * pSoft * sm;
+                        float hiSheen = smoothstep(0.45, 0.85, cLum2) * 0.050 * pSoft * sm;
+                        c += silk + vec3(1.0, 0.98, 0.95) * hiSheen;
+                    }
+                    // EYE CRISP: razor unsharp mask strictly on non-skin portrait details (eyes, lashes, brows, beard)
+                    if (pCrisp > 0.005) {
+                        vec3 fineD = clamp(highFreq, vec3(-0.14), vec3(0.14));
+                        float nonSkin = 1.0 - sm * 0.90;
+                        vec2 ed = (vUv - vec2(0.50, 0.39)) * vec2(1.7, 2.6);
+                        float eyeZone = exp(-dot(ed, ed) * 1.2);
+                        float eyePop = smoothstep(0.16, 0.56, luma(orig)) * (1.0 - sm) * eyeZone * pCrisp * 0.055;
+                        c += fineD * nonSkin * pCrisp * 0.68 + vec3(eyePop);
+                    }
                     outC = clamp(c, 0.0, 1.0);
+                } else if (uOptMode == 15) {
+                    // BEAUTY 2: STUDIO SOFTBOX FACE LIGHT (Photographic Exposure Key + 6500K-3800K Warmth + Clean Shadow Fill + Eye Catch)
+                    float pBright  = uStyleParams.x;
+                    float pWarm    = uStyleParams.y;
+                    float pFill    = uStyleParams.z;
+                    float pSparkle = uStyleParams.w;
+                    float sm = skinMaskOf(orig);
+                    float lum = luma(orig);
+                    vec2 fd = (vUv - vec2(0.50, 0.43)) * vec2(1.25, 1.05);
+                    float softbox = exp(-dot(fd, fd) * 2.15);
+                    float faceWeight = softbox * (0.48 + 0.52 * sm);
+                    // Photographic exposure lift with smooth filmic highlight shoulder (zero milky blacks!)
+                    float evGain = 1.0 + pBright * 0.34 * faceWeight;
+                    vec3 lit = orig * evGain;
+                    lit = lit / (1.0 + max(lit - vec3(0.82), vec3(0.0)) * 0.65);
+                    // True Studio Key Color Temperature (6500K daylight <-> 5200K neutral <-> 3800K golden softbox)
+                    vec3 coolKey = vec3(0.92, 0.98, 1.08);
+                    vec3 neutKey = vec3(1.01, 1.00, 0.98);
+                    vec3 warmKey = vec3(1.10, 1.00, 0.86);
+                    vec3 keyTint = (pWarm < 0.5)
+                        ? mix(coolKey, neutKey, pWarm * 2.0)
+                        : mix(neutKey, warmKey, (pWarm - 0.5) * 2.0);
+                    float tempAmt = softbox * (0.30 + 0.70 * pBright) * 0.78;
+                    lit *= mix(vec3(1.0), keyTint, tempAmt);
+                    // Mid-shadow fill that lifts under-eye/chin shadows while keeping pupils & true blacks rich
+                    if (pFill > 0.005) {
+                        float fillMask = smoothstep(0.04, 0.15, lum) * (1.0 - smoothstep(0.20, 0.58, lum)) * softbox;
+                        lit *= (1.0 + fillMask * pFill * 0.48);
+                    }
+                    // Crisp eye catchlight sparkle + micro-contrast in upper-center eye band
+                    if (pSparkle > 0.005) {
+                        vec2 bs = invSize * max(min(uTexSize.x, uTexSize.y) / 540.0, 1.0);
+                        vec3 a4 = (texture2D(uTexOrig, clamp(vUv + vec2(-bs.x, 0.0), 0.0, 1.0)).rgb +
+                                   texture2D(uTexOrig, clamp(vUv + vec2( bs.x, 0.0), 0.0, 1.0)).rgb +
+                                   texture2D(uTexOrig, clamp(vUv + vec2(0.0, -bs.y), 0.0, 1.0)).rgb +
+                                   texture2D(uTexOrig, clamp(vUv + vec2(0.0,  bs.y), 0.0, 1.0)).rgb) * 0.25;
+                        vec2 ed = (vUv - vec2(0.50, 0.39)) * vec2(1.75, 2.75);
+                        float eyeZone = exp(-dot(ed, ed) * 1.25);
+                        float catchSpk = smoothstep(0.66, 0.94, lum) * (1.0 - sm * 0.52) * softbox * pSparkle * 0.28;
+                        vec3 eyeMicro = clamp(orig - a4, vec3(-0.10), vec3(0.10)) * (1.0 - sm * 0.85) * eyeZone * pSparkle * 0.60;
+                        lit += vec3(catchSpk) + eyeMicro;
+                    }
+                    outC = clamp(lit, 0.0, 1.0);
+                } else if (uOptMode == 16) {
+                    // BEAUTY 3: EDITORIAL MAKEUP (Lip-Zone Isolated Rose-to-Berry + Twin Cheekbone Blush + Upper-Face Eye Define)
+                    float pLip   = uStyleParams.x;
+                    float pShade = uStyleParams.y;
+                    float pBlush = uStyleParams.z;
+                    float pEyes  = uStyleParams.w;
+                    vec3 smoothC = texture2D(uTexAux, vUv).rgb;
+                    float sm = skinMaskOf(orig);
+                    float lum = luma(orig);
+                    vec3 highFreq = orig - smoothC;
+                    // Subtle satin skin prep proportional to active makeup
+                    float prepAmt = max(pLip, pBlush) * 0.34;
+                    vec3 c = mix(orig, clamp(smoothC + clamp(highFreq, vec3(-0.015), vec3(0.015)) * 0.26, 0.0, 1.0), sm * prepAmt);
+                    // 1. LIP TINT: strict mouth-zone spatial prior + rose/mucosa chroma signature (zero nose/ear/shirt bleed!)
+                    if (pLip > 0.005) {
+                        vec2 ld = (vUv - vec2(0.50, 0.56)) * vec2(2.6, 2.2);
+                        float lipZone = exp(-dot(ld, ld) * 1.35);
+                        float crLip = 0.500000 * orig.r - 0.418688 * orig.g - 0.081312 * orig.b + 0.5;
+                        float lipChroma = smoothstep(0.545, 0.585, crLip) *
+                                          smoothstep(0.075, 0.20, orig.r - orig.g) *
+                                          smoothstep(0.055, 0.18, orig.r - orig.b) *
+                                          smoothstep(0.12, 0.28, lum) * (1.0 - smoothstep(0.60, 0.78, lum));
+                        float lipMask = clamp(lipChroma * lipZone, 0.0, 1.0);
+                        vec3 roseCol  = vec3(0.92, 0.38, 0.46);
+                        vec3 midCol   = vec3(0.82, 0.22, 0.36);
+                        vec3 berryCol = vec3(0.58, 0.10, 0.28);
+                        vec3 lipHue = (pShade < 0.5)
+                            ? mix(roseCol, midCol, pShade * 2.0)
+                            : mix(midCol, berryCol, (pShade - 0.5) * 2.0);
+                        float lipGloss = smoothstep(0.52, 0.84, lum) * 0.11;
+                        vec3 tintedLip = clamp(lipHue * (0.36 + 0.86 * lum) + vec3(lipGloss), 0.0, 1.0);
+                        c = mix(c, tintedLip, lipMask * pLip * 0.72);
+                    }
+                    // 2. TWIN CHEEKBONE SOFT BLUSH (flanks left & right cheekbones with clean nose-bridge cutout!)
+                    if (pBlush > 0.005) {
+                        vec2 lChk = (vUv - vec2(0.36, 0.47)) * vec2(4.2, 4.6);
+                        vec2 rChk = (vUv - vec2(0.64, 0.47)) * vec2(4.2, 4.6);
+                        float twinCheeks = max(exp(-dot(lChk, lChk) * 1.45), exp(-dot(rChk, rChk) * 1.45));
+                        float noseCut = smoothstep(0.04, 0.11, abs(vUv.x - 0.50));
+                        float blushMask = twinCheeks * noseCut * sm;
+                        vec3 blushTint = mix(vec3(1.06, 0.90, 0.92), vec3(1.04, 0.86, 0.92), pShade);
+                        vec3 blushed = clamp(c * blushTint + vec3(0.048, 0.004, 0.016) * (1.0 - c), 0.0, 1.0);
+                        c = mix(c, blushed, blushMask * pBlush * 0.78);
+                    }
+                    // 3. UPPER-FACE EYE & BROW DEFINITION (scoped strictly to eye band, never darkens beard/shirt!)
+                    if (pEyes > 0.005) {
+                        vec2 ed = (vUv - vec2(0.50, 0.37)) * vec2(1.75, 3.1);
+                        float eyeZone = exp(-dot(ed, ed) * 1.20);
+                        float lashDark = (1.0 - sm) * (1.0 - smoothstep(0.08, 0.40, lum)) * eyeZone;
+                        c *= (1.0 - lashDark * pEyes * 0.28);
+                        vec3 eyeFine = clamp(highFreq, vec3(-0.12), vec3(0.12));
+                        c += eyeFine * (1.0 - sm * 0.85) * eyeZone * pEyes * 0.76;
+                    }
+                    outC = clamp(c, 0.0, 1.0);
+                } else if (uOptMode == 17) {
+                    // BEAUTY 4: EDITORIAL RADIANCE (Translucent Skin Glow + Skin-Only Sculpt + Cheek Highlighter + True Matte<->Dewy)
+                    float pGlow    = uStyleParams.x;
+                    float pContour = uStyleParams.y;
+                    float pCheek   = uStyleParams.z;
+                    float pDewy    = uStyleParams.w;
+                    vec3 smoothC = texture2D(uTexAux, vUv).rgb;
+                    float sm = skinMaskOf(orig);
+                    float lum = luma(orig);
+                    vec3 highFreq = orig - smoothC;
+                    // Luminous skin prep with micro-pore retention
+                    vec3 c = mix(orig, clamp(smoothC + clamp(highFreq, vec3(-0.016), vec3(0.016)) * 0.24, 0.0, 1.0), sm * (0.14 + pGlow * 0.38));
+                    // 1. TRUE MATTE <-> DEWY FINISH (low = velvety oil-control matte; high = glass-skin specular sheen!)
+                    float matteAmt = clamp((0.42 - pDewy) / 0.42, 0.0, 1.0);
+                    float dewyAmt  = clamp((pDewy - 0.38) / 0.62, 0.0, 1.0);
+                    if (matteAmt > 0.005) {
+                        float oilGlare = smoothstep(0.60, 0.88, lum) * sm;
+                        c = mix(c, smoothC * 0.93, oilGlare * matteAmt * 0.62);
+                    }
+                    if (dewyAmt > 0.005) {
+                        float glassSpec = smoothstep(0.46, 0.86, lum) * sm;
+                        vec3 dewySheen = vec3(1.0, 0.97, 0.93) * glassSpec * dewyAmt * (0.14 + pGlow * 0.14);
+                        c = 1.0 - (1.0 - c) * (1.0 - clamp(dewySheen, 0.0, 0.55));
+                    }
+                    // 2. TRANSLUCENT SKIN GLOW (warm champagne editorial bloom from within skin highlights)
+                    if (pGlow > 0.005) {
+                        float sLum = luma(smoothC);
+                        vec3 bloomCol = smoothC * vec3(1.04, 0.98, 0.90) * smoothstep(0.32, 0.82, sLum) * sm * pGlow * 0.24;
+                        c = 1.0 - (1.0 - c) * (1.0 - clamp(bloomCol, 0.0, 0.45));
+                    }
+                    // 3. TWIN UPPER-CHEEKBONE & NOSE-BRIDGE CHAMPAGNE HIGHLIGHTER (strictly on skin!)
+                    if (pCheek > 0.005) {
+                        vec2 lHi = (vUv - vec2(0.37, 0.44)) * vec2(4.4, 5.2);
+                        vec2 rHi = (vUv - vec2(0.63, 0.44)) * vec2(4.4, 5.2);
+                        vec2 nHi = (vUv - vec2(0.50, 0.44)) * vec2(11.0, 3.6);
+                        float hiZone = max(max(exp(-dot(lHi, lHi) * 1.5), exp(-dot(rHi, rHi) * 1.5)), exp(-dot(nHi, nHi) * 1.6) * 0.72);
+                        float hiMask = hiZone * sm * smoothstep(0.30, 0.84, lum);
+                        vec3 champ = vec3(1.0, 0.94, 0.84) * hiMask * pCheek * 0.24;
+                        c = 1.0 - (1.0 - c) * (1.0 - clamp(champ, 0.0, 0.45));
+                    }
+                    // 4. SKIN-ONLY FACIAL SCULPT CONTOUR (warm bronzer perimeter, NEVER darkens background/shirt!)
+                    if (pContour > 0.005) {
+                        float jawRim = smoothstep(0.18, 0.46, length((vUv - vec2(0.50, 0.45)) * vec2(1.25, 0.95))) * sm;
+                        vec3 bronzer = mix(vec3(1.0), vec3(0.86, 0.80, 0.74), jawRim * pContour * 0.72);
+                        c *= bronzer;
+                    }
+                    outC = clamp(c, 0.0, 1.0);
+                } else if (uOptMode == 18) {
+                    // MASTER CINEMA ACTION-PAN & DIRECTIONAL SHUTTER-DRAG (Subject-Protected + 4-Pass Silky Speed Streaks + Specular Trails!)
+                    float ang = (uStyleParams.z - 0.5) * 3.14159;
+                    vec2 dirPx = vec2(cos(ang), sin(ang));
+                    float shortS = max(min(uTexSize.x, uTexSize.y), 1.0);
+                    float sweepPx = shortS * (0.016 + uStyleParams.y * 0.056) * (0.38 + uIntensity * 0.85);
+                    vec2 stepUv = (dirPx * (sweepPx / 8.0)) * invSize;
+                    float sigmaDen = 16.0 + uStyleParams.w * 32.0;
+
+                    vec3 acc = vec3(0.0);
+                    float wSum = 0.0;
+                    float maxNearFg = 0.0;
+                    for (int k = -8; k <= 8; k++) {
+                        float fk = float(k);
+                        vec2 sUv = clamp(vUv + stepUv * fk, 0.0, 1.0);
+                        vec3 sCol = texture2D(uTexOrig, sUv).rgb;
+                        float env = exp(-(fk * fk) / sigmaDen);
+                        float hiBoost = 1.0 + pow(luma(sCol), 3.0) * 1.45;
+                        float fgReject = 1.0;
+                        if (uHasMask > 0.5) {
+                            float sSubj = texture2D(uTexMask, sUv).a;
+                            maxNearFg = max(maxNearFg, sSubj);
+                            fgReject = 1.0 - smoothstep(0.32, 0.72, sSubj) * 0.94;
+                        }
+                        float wt = env * hiBoost * fgReject;
+                        acc += sCol * wt;
+                        wSum += wt;
+                    }
+                    vec3 fineStreak = acc / max(wSum, 0.0001);
+                    vec3 pyrStreak = texture2D(uTexAux, vUv).rgb;
+                    // Suppress long-pyramid bleed right beside subject silhouette; unleash full 4-pass silky streaks across open background!
+                    float bgClean = (uHasMask > 0.5) ? (1.0 - smoothstep(0.22, 0.72, maxNearFg) * 0.82) : 1.0;
+                    float pyrMix = clamp((0.30 + uStyleParams.w * 0.54) * bgClean, 0.0, 0.84);
+                    vec3 cinemaStreak = mix(fineStreak, pyrStreak, pyrMix);
+
+                    if (uHasMask > 0.5) {
+                        // Softly feathered MediaPipe subject lock: face, eyes & shoulders stay tack-sharp while background rushes in motion!
+                        vec2 mOff = invSize * 2.2;
+                        float mC = texture2D(uTexMask, vUv).a;
+                        float mAvg = mC * 0.52 + (
+                            texture2D(uTexMask, clamp(vUv + vec2(mOff.x, 0.0), 0.0, 1.0)).a +
+                            texture2D(uTexMask, clamp(vUv - vec2(mOff.x, 0.0), 0.0, 1.0)).a +
+                            texture2D(uTexMask, clamp(vUv + vec2(0.0, mOff.y), 0.0, 1.0)).a +
+                            texture2D(uTexMask, clamp(vUv - vec2(0.0, mOff.y), 0.0, 1.0)).a
+                        ) * 0.12;
+                        float bgPan = smoothstep(0.68, 0.16, mAvg);
+                        // Tiny organic speed kiss only on outer silhouette tips so subject sits physically in the motion
+                        float edgeKiss = smoothstep(0.90, 0.44, mAvg) * uStyleParams.w * 0.06 * uIntensity;
+                        float panMix = clamp(max(bgPan * (0.48 + 0.52 * uIntensity), edgeKiss), 0.0, 1.0);
+                        // Subtle editorial clarity pop on sharp subject so Action Pan portraits look gallery-grade
+                        vec3 sharpSubj = clamp(orig + (orig - pyrStreak) * (0.09 * uIntensity) * (1.0 - bgPan), 0.0, 1.0);
+                        outC = mix(sharpSubj, cinemaStreak, panMix);
+                    } else {
+                        // Non-human scene (cars, street, landscape): full-frame directional cinema shutter drag with subtle core anchor
+                        float rad = length((vUv - vec2(0.5, 0.48)) * vec2(1.0, 1.05));
+                        float panMix = clamp((0.40 + 0.60 * uIntensity) * (0.72 + 0.28 * smoothstep(0.08, 0.46, rad)), 0.0, 1.0);
+                        outC = mix(orig, cinemaStreak, panMix);
+                    }
+                } else if (uOptMode == 19) {
+                    // MASTER DSLR LONG EXPOSURE (Real Highlight Light Trails + Silky ND-Filter Water/Background Smooth + Subject Protection + Dreamy Glow!)
+                    float shortS = max(min(uTexSize.x, uTexSize.y), 1.0);
+                    float hiCut = clamp(0.90 - uStyleParams.y * 0.34, 0.48, 0.90);
+                    float silkPx = shortS * (0.010 + uStyleParams.z * 0.034) * (0.38 + uIntensity * 0.72);
+                    vec2 silkStep = vec2(silkPx / 6.0, 0.0) * invSize;
+                    float origLum = luma(orig);
+
+                    vec3 silkAcc = vec3(0.0);
+                    float silkW = 0.0;
+                    vec3 ribbonAcc = vec3(0.0);
+                    float ribbonW = 0.0;
+                    for (int k = -6; k <= 6; k++) {
+                        float fk = float(k);
+                        vec2 sUv = clamp(vUv + silkStep * fk, 0.0, 1.0);
+                        vec3 sCol = texture2D(uTexOrig, sUv).rgb;
+                        float sLum = luma(sCol);
+                        float env = exp(-(fk * fk) / 22.0);
+
+                        // Edge-preserving ND-filter silk weight: melts water/clouds/background smoothly while keeping stationary edges crisp
+                        float colDiff = length(sCol - orig);
+                        float edgePres = exp(-colDiff * (5.2 - uStyleParams.z * 2.4));
+                        float fgReject = 1.0;
+                        if (uHasMask > 0.5) {
+                            float sSubj = texture2D(uTexMask, sUv).a;
+                            fgReject = 1.0 - smoothstep(0.35, 0.72, sSubj) * 0.92;
+                        }
+                        float sw = env * edgePres * fgReject;
+                        silkAcc += sCol * sw;
+                        silkW += sw;
+
+                        // Real bright-light ribbon trail core (strictly gated above THRESH, zero fake stripes!)
+                        float hiM = smoothstep(hiCut, min(0.99, hiCut + 0.16), sLum);
+                        float rw = env * (hiM * hiM);
+                        ribbonAcc += sCol * rw;
+                        ribbonW += env;
+                    }
+                    vec3 silkCol = silkAcc / max(silkW, 0.0001);
+                    vec3 fineRibbon = ribbonAcc / max(ribbonW * 0.45, 0.0001);
+                    vec3 pyrTrail = texture2D(uTexAux, vUv).rgb;
+
+                    // Keep foreground subject razor-sharp when MediaPipe mask is present; smooth water/background into ND silk!
+                    float silkBlend = clamp(uStyleParams.z * (0.45 + 0.55 * uIntensity), 0.0, 0.92);
+                    vec3 baseCol = orig;
+                    if (uHasMask > 0.5) {
+                        vec2 mOff = invSize * 2.2;
+                        float mC = texture2D(uTexMask, vUv).a;
+                        float mAvg = mC * 0.52 + (
+                            texture2D(uTexMask, clamp(vUv + vec2(mOff.x, 0.0), 0.0, 1.0)).a +
+                            texture2D(uTexMask, clamp(vUv - vec2(mOff.x, 0.0), 0.0, 1.0)).a +
+                            texture2D(uTexMask, clamp(vUv + vec2(0.0, mOff.y), 0.0, 1.0)).a +
+                            texture2D(uTexMask, clamp(vUv - vec2(0.0, mOff.y), 0.0, 1.0)).a
+                        ) * 0.12;
+                        float bgZone = smoothstep(0.66, 0.16, mAvg);
+                        baseCol = mix(orig, silkCol, bgZone * silkBlend);
+                    } else {
+                        baseCol = mix(orig, silkCol, silkBlend * 0.85);
+                    }
+
+                    // Rich tripod long-shutter tonal depth (deep clean shadows so real light trails pop!)
+                    float deepShadow = 1.0 - (1.0 - smoothstep(0.0, 0.42, origLum)) * 0.14 * uIntensity;
+                    baseCol = clamp(baseCol * deepShadow, 0.0, 1.0);
+
+                    // Optical screen blend of real highlight ribbons + multi-pass luminous bloom (honors TRAIL & GLOW)
+                    vec3 trailEnergy = fineRibbon * (0.42 + uIntensity * 0.85) + pyrTrail * (0.35 + uStyleParams.w * 1.15) * (0.45 + uIntensity * 0.75);
+                    vec3 screened = 1.0 - (1.0 - baseCol) * (1.0 - clamp(trailEnergy, 0.0, 0.92));
+                    outC = clamp(screened, 0.0, 1.0);
+                } else if (uOptMode == 20) {
+                    // MASTER 35MM ANALOG DOUBLE EXPOSURE (Aspect-True Rotation/Offset + Dreamy Soft Ghost + Optical Silver-Halide Film Blend + Smooth CONTR!)
+                    float shortS = max(min(uTexSize.x, uTexSize.y), 1.0);
+                    vec2 aspect = uTexSize / shortS;
+                    float ang = (uStyleParams.z - 0.5) * 1.0472;
+                    float ca = cos(ang);
+                    float sa = sin(ang);
+                    float zoom = 1.06 + uStyleParams.y * 0.14;
+                    vec2 p = ((vUv - vec2(0.5)) * aspect) / zoom;
+                    vec2 rotP = vec2(p.x * ca - p.y * sa, p.x * sa + p.y * ca);
+                    vec2 shift = vec2(0.015 + uStyleParams.y * 0.115, -(0.008 + uStyleParams.y * 0.052)) * (0.35 + 0.65 * uIntensity);
+                    vec2 gUv = (rotP / aspect) + vec2(0.5) - shift;
+                    vec2 gClamped = clamp(gUv, 0.0, 1.0);
+
+                    // Seamless feathered border mask so rotated ghost NEVER leaves a hard rectangular seam in corners!
+                    float edgeMask = smoothstep(0.0, 0.07, gUv.x) * smoothstep(1.0, 0.93, gUv.x) *
+                                     smoothstep(0.0, 0.07, gUv.y) * smoothstep(1.0, 0.93, gUv.y);
+                    float radFeather = smoothstep(0.95, 0.22, length((vUv - vec2(0.5)) * vec2(1.0, 1.04)));
+                    float ghostVis = edgeMask * (0.72 + 0.28 * radFeather);
+
+                    // Combine crisp & dreamy half-res soft-focus ghost so primary subject stays sharp while second exposure floats ethereally
+                    vec3 gSharp = texture2D(uTexOrig, gClamped).rgb;
+                    vec3 gSoft = texture2D(uTexAux, gClamped).rgb;
+                    vec3 ghostRaw = mix(gSharp, gSoft, 0.42);
+
+                    // Subtle analog editorial dual-tone split (warm primary film vs cool dreamy silver-indigo ghost) for clean visual separation
+                    float tintStr = (0.14 + uStyleParams.w * 0.22) * uIntensity;
+                    vec3 primaryFilm = clamp(orig * mix(vec3(1.0), vec3(1.04, 1.01, 0.96), tintStr), 0.0, 1.0);
+                    float gLum = luma(ghostRaw);
+                    vec3 ghostToned = clamp(mix(ghostRaw, vec3(gLum * 0.92, gLum * 0.99, gLum * 1.12), tintStr * 0.85), 0.0, 1.0);
+
+                    // True silver-halide optical exposure physics: weaves bright ghost details into shadows while protecting white walls from blowout
+                    float blendW = clamp(uIntensity * 0.64 * ghostVis, 0.0, 0.68);
+                    vec3 alphaMix = mix(primaryFilm, ghostToned, blendW);
+                    vec3 screenMix = 1.0 - (1.0 - primaryFilm) * (1.0 - ghostToned * (blendW * 0.92));
+                    float shadowRoom = 1.0 - smoothstep(0.32, 0.88, luma(primaryFilm));
+                    float screenShare = clamp((0.36 + uStyleParams.w * 0.44) * (0.45 + 0.55 * shadowRoom), 0.0, 0.86);
+                    vec3 exposed = mix(alphaMix, screenMix, screenShare);
+
+                    // Smooth filmic S-curve contrast pop (CONTR dial) so 2X EXP never looks washed-out grey
+                    float cPop = 1.0 + (uStyleParams.w - 0.30) * 0.46 * uIntensity;
+                    vec3 graded = clamp((exposed - 0.5) * cPop + 0.5, 0.0, 1.0);
+                    // Gentle film highlight shoulder roll-off
+                    graded = graded / (graded + vec3(0.06 * uIntensity)) * (1.0 + 0.06 * uIntensity);
+                    outC = mix(orig, clamp(graded, 0.0, 1.0), clamp(uIntensity * 1.15, 0.0, 1.0));
+                } else if (uOptMode == 21) {
+                    // MASTER CYBERPUNK VHS GLITCH (Multi-Width Horizontal Signal Tears + Macroblock Datamosh + Dynamic RGB Split + CRT Scanlines + Static Snow!)
+                    float waveAmt = uStyleParams.z;
+                    float rgbAmt = uStyleParams.y;
+                    float noiseAmt = uStyleParams.w;
+                    float seedPhase = floor(uSeed * 37.0) + 1.7;
+
+                    // 1. Multi-width horizontal VHS tear bands + fine cyber glitch slices
+                    float bandCoarse = floor(vUv.y * 14.0);
+                    float hCoarse = hash21(vec2(bandCoarse, seedPhase));
+                    float trigCoarse = step(0.84 - waveAmt * 0.24, hCoarse);
+                    float tearCoarse = trigCoarse * (hash21(vec2(bandCoarse * 3.7, seedPhase + 5.1)) - 0.5) * (0.045 + waveAmt * 0.11) * uIntensity;
+
+                    float bandFine = floor(vUv.y * 46.0);
+                    float hFine = hash21(vec2(bandFine, seedPhase + 11.3));
+                    float trigFine = step(0.88 - waveAmt * 0.22, hFine);
+                    float tearFine = trigFine * (hash21(vec2(bandFine * 5.3, seedPhase + 19.7)) - 0.5) * (0.032 + waveAmt * 0.085) * uIntensity;
+
+                    // 2. Sporadic digital macroblock datamosh corruption
+                    vec2 blkCell = floor(vUv * vec2(16.0, 30.0));
+                    float hBlk = hash21(blkCell + vec2(seedPhase * 2.3, seedPhase * 4.1));
+                    float trigBlk = step(0.955 - waveAmt * 0.075, hBlk);
+                    float tearBlk = trigBlk * (hash21(blkCell * 1.9 + vec2(7.1, seedPhase)) - 0.5) * (0.045 + waveAmt * 0.075) * uIntensity;
+
+                    // Subtle organic VHS tracking wave wobble
+                    float trackWave = sin(vUv.y * 34.0 + seedPhase * 3.0) * 0.0032 * waveAmt * uIntensity;
+                    float totalShiftX = tearCoarse + tearFine + tearBlk + trackWave;
+                    float tornMask = clamp(trigCoarse + trigFine + trigBlk, 0.0, 1.0);
+
+                    // 3. True per-channel R/G/B chromatic split (crisp globally + 2.4x explosive cyber separation inside torn slices!)
+                    float baseRgb = (0.0022 + rgbAmt * 0.0115) * uIntensity;
+                    float rgbOff = baseRgb * (1.0 + tornMask * 2.35);
+                    float rgbY = baseRgb * 0.18 * (trigFine - trigCoarse);
+                    vec2 gUv = vec2(clamp(vUv.x + totalShiftX, 0.0, 1.0), vUv.y);
+                    float cR = texture2D(uTexOrig, clamp(gUv + vec2(rgbOff, rgbY), 0.0, 1.0)).r;
+                    float cG = texture2D(uTexOrig, gUv).g;
+                    float cB = texture2D(uTexOrig, clamp(gUv - vec2(rgbOff, -rgbY), 0.0, 1.0)).b;
+                    vec3 glitchCol = vec3(cR, cG, cB);
+
+                    // Electric cyan / hot-magenta chroma edge accent strictly inside torn slices & datamosh blocks
+                    float polarity = step(0.5, hash21(vec2(bandFine + bandCoarse, seedPhase + 23.0)));
+                    vec3 cyberTint = mix(vec3(0.06, 0.92, 1.0), vec3(1.0, 0.16, 0.72), polarity);
+                    glitchCol = mix(glitchCol, glitchCol * (0.86 + cyberTint * 0.34) + cyberTint * 0.09, tornMask * (0.30 + rgbAmt * 0.42) * uIntensity);
+
+                    // 4. Fine CRT horizontal scanlines + chromatic snow static bursts (honors NOISE dial!)
+                    float scanLine = sin(vUv.y * 520.0) * (0.032 + noiseAmt * 0.055) * uIntensity;
+                    float snowR = hash21(floor(vUv * vec2(420.0, 420.0)) + vec2(seedPhase * 13.0, 1.7)) - 0.5;
+                    float snowG = hash21(floor(vUv * vec2(420.0, 420.0)) + vec2(seedPhase * 13.0 + 4.3, 9.1)) - 0.5;
+                    float snowB = hash21(floor(vUv * vec2(420.0, 420.0)) + vec2(seedPhase * 13.0 + 8.7, 3.5)) - 0.5;
+                    float snowGain = (0.08 + noiseAmt * 0.28) * (0.65 + tornMask * 1.15) * uIntensity;
+                    glitchCol = clamp(glitchCol + vec3(snowR, snowG, snowB) * snowGain - vec3(scanLine), 0.0, 1.0);
+
+                    // Punchy cyber micro-contrast so glitch frames look electric and crisp
+                    glitchCol = clamp((glitchCol - 0.5) * (1.0 + 0.14 * uIntensity) + 0.5, 0.0, 1.0);
+                    outC = mix(orig, glitchCol, clamp(uIntensity * 1.05, 0.0, 1.0));
                 }
 
                 gl_FragColor = vec4(clamp(outC, 0.0, 1.0), 1.0);
@@ -1957,35 +2634,65 @@ class ProGpuPhotoRenderer(private val context: Context) {
                 vec3 styled = paint;
 
                 if (uArtStyle == 1) {
-                    // MASTER OIL <-> WATERCOLOR: Sharp Flow-Aligned Kuwahara + Zero-Haze 3D Impasto Relief / Wet-Edge Wash
-                    float canvasGain = 0.40 + uStyleParams.z * 1.15;
-                    vec2 eps = invSize * (1.8 + uStyleParams.y * 1.6);
+                    // MASTER GALLERY OIL PAINTING <-> WET WATERCOLOR
+                    // Bold 3-Pass Flow-Aligned Brushstrokes + Flow-Guided Bristle Grooves + Zero-Haze 3D Impasto Relief + Woven Linen Canvas
+                    float canvasGain = 0.45 + uStyleParams.z * 1.35;
+                    float shortS = max(min(uTexSize.x, uTexSize.y), 1.0);
+                    float resScale = clamp(shortS / 860.0, 0.85, 2.75);
+                    vec2 normUv = vUv * (uTexSize / shortS);
+
+                    // Resolution-independent impasto gradient step (~5-9px on gallery photos so paint ridges read clearly!)
+                    vec2 eps = invSize * ((3.2 + uStyleParams.y * 3.6) * resScale);
                     float lL = luma(texture2D(uTexPaint, clamp(vUv - vec2(eps.x, 0.0), 0.0, 1.0)).rgb);
                     float lR = luma(texture2D(uTexPaint, clamp(vUv + vec2(eps.x, 0.0), 0.0, 1.0)).rgb);
                     float lU = luma(texture2D(uTexPaint, clamp(vUv - vec2(0.0, eps.y), 0.0, 1.0)).rgb);
                     float lD = luma(texture2D(uTexPaint, clamp(vUv + vec2(0.0, eps.y), 0.0, 1.0)).rgb);
                     float gradMag = length(vec2(lL - lR, lU - lD));
-                    float shortS = max(min(uTexSize.x, uTexSize.y), 1.0);
-                    vec2 normUv = vUv * (uTexSize / shortS);
-                    float bristle = sin((normUv.x * 260.0 + normUv.y * 220.0) + sin((normUv.x - normUv.y) * 58.0) * 1.9) * (0.016 * canvasGain);
-                    float linen = (sin(normUv.x * 340.0) * 0.5 + sin(normUv.y * 340.0) * 0.5) * (0.014 * canvasGain);
-                    vec3 bumpN = normalize(vec3((lL - lR) * (4.2 * canvasGain), (lU - lD) * (4.2 * canvasGain), 0.65));
-                    vec3 lightDir = normalize(vec3(-0.48, -0.58, 0.66));
+
+                    // Flow-aligned hog-bristle hair grooves following local brushstroke tangent tDir / normal nDir
+                    float alongT = dot(normUv, tDir);
+                    float acrossN = dot(normUv, nDir);
+                    float bristleHair = sin(acrossN * 320.0 + sin(alongT * 38.0) * 1.45) * 0.58
+                                      + sin(acrossN * 165.0 + sin(alongT * 20.0) * 1.85) * 0.42;
+                    float bristleRel = bristleHair * (0.044 * canvasGain);
+
+                    // Authentic cross-woven artist linen canvas warp & weft (stronger on midtones/highlights, clean in deep blacks)
+                    float warp = sin(normUv.x * 215.0) * (0.65 + 0.35 * sin(normUv.y * 107.5));
+                    float weft = sin(normUv.y * 215.0) * (0.65 + 0.35 * sin(normUv.x * 107.5));
+                    float shadowProtect = smoothstep(0.05, 0.30, pLum);
+                    float linenRel = (warp + weft) * (0.026 * canvasGain * (0.35 + 0.65 * shadowProtect));
+
+                    // 3D Impasto paint ridge normal combining paint-dab step + bristle height slope (zero flat-surface haze!)
+                    float bSlope = cos(acrossN * 320.0 + sin(alongT * 38.0) * 1.45) * (0.38 * canvasGain);
+                    vec3 bumpN = normalize(vec3(
+                        (lL - lR) * (6.2 * canvasGain) + nDir.x * bSlope,
+                        (lU - lD) * (6.2 * canvasGain) + nDir.y * bSlope,
+                        0.58
+                    ));
+                    vec3 lightDir = normalize(vec3(-0.52, -0.60, 0.61));
                     vec3 halfDir = normalize(lightDir + vec3(0.0, 0.0, 1.0));
-                    // Subtract flat-surface baseline lightDir.z -> ZERO milky fog on shadows/flat skin, crisp ridge highlights + shadow troughs!
-                    float impastoDiff = (dot(bumpN, lightDir) - lightDir.z) * (0.36 * canvasGain);
-                    float impastoSpec = pow(max(0.0, dot(bumpN, halfDir)), 28.0) * smoothstep(0.014, 0.085, gradMag) * (0.28 * canvasGain);
-                    float crispEdge = smoothstep(0.18, 0.46, edge) * 0.16;
-                    vec3 richOil = mix(vec3(pLum), paint, 1.40);
-                    richOil = clamp(richOil * vec3(1.02, 1.005, 0.965) * (1.0 - crispEdge) + vec3(clamp(impastoDiff + impastoSpec + bristle + linen, -0.12, 0.14)), 0.0, 1.0);
+                    float impastoDiff = (dot(bumpN, lightDir) - lightDir.z) * (0.44 * canvasGain);
+                    float impastoSpec = pow(max(0.0, dot(bumpN, halfDir)), 24.0) * smoothstep(0.022, 0.105, gradMag) * (0.34 * canvasGain);
+
+                    // Subtle painterly pigment grouping (smooth palette-knife tone planes without harsh posterization)
+                    float qSteps = 9.0;
+                    float qL = (floor(pLum * qSteps) + smoothstep(0.22, 0.78, fract(pLum * qSteps))) / qSteps;
+                    vec3 dabPaint = paint * mix(1.0, qL / max(pLum, 0.04), 0.34);
+
+                    // Rich museum oil pigment grading + crisp burnt-umber underdrawing contour
+                    float crispEdge = smoothstep(0.18, 0.44, edge) * 0.22;
+                    vec3 richOil = mix(vec3(luma(dabPaint)), dabPaint, 1.44);
+                    richOil = clamp((richOil - 0.5) * 1.10 + 0.5, 0.0, 1.0);
+                    float reliefSum = clamp(impastoDiff + impastoSpec + bristleRel + linenRel, -0.16, 0.19);
+                    richOil = clamp(richOil * vec3(1.025, 1.005, 0.955) * (1.0 - crispEdge) + vec3(reliefSum), 0.0, 1.0);
 
                     // Translucent Wet-on-Wet Watercolor blend controlled by 4th dial (OIL <-> WATER) — rich pigment, no milky washout
-                    float paperBleach = smoothstep(0.80, 0.98, pLum) * 0.52;
+                    float paperBleach = smoothstep(0.78, 0.97, pLum) * 0.58;
                     vec3 paperCol = vec3(0.982, 0.972, 0.942);
-                    vec3 vividPigment = clamp(mix(vec3(pLum), paint, 1.48) * 1.02, 0.0, 1.0);
-                    float wetEdgePool = smoothstep(0.16, 0.44, edge);
-                    vec3 pooled = vividPigment * (1.0 - wetEdgePool * 0.30) - vec3(0.020, 0.014, 0.005) * wetEdgePool;
-                    float granulation = paperTooth(vUv) * (0.044 * canvasGain * (1.0 - paperBleach * 0.65));
+                    vec3 vividPigment = clamp(mix(vec3(pLum), paint, 1.52) * 1.02, 0.0, 1.0);
+                    float wetEdgePool = smoothstep(0.15, 0.42, edge);
+                    vec3 pooled = vividPigment * (1.0 - wetEdgePool * 0.36) - vec3(0.024, 0.016, 0.006) * wetEdgePool;
+                    float granulation = paperTooth(vUv) * (0.055 * canvasGain * (1.0 - paperBleach * 0.65));
                     vec3 waterCol = clamp(mix(pooled, paperCol, paperBleach) + vec3(granulation), 0.0, 1.0);
                     styled = mix(richOil, waterCol, clamp(uStyleParams.w, 0.0, 1.0));
                 } else if (uArtStyle == 2) {
@@ -1998,28 +2705,34 @@ class ProGpuPhotoRenderer(private val context: Context) {
                     float granulation = paperTooth(vUv) * (0.046 * (1.0 - paperBleach * 0.65));
                     styled = clamp(mix(pooled, paperCol, paperBleach) + vec3(granulation), 0.0, 1.0);
                 } else if (uArtStyle == 3) {
-                    // MASTER CHARCOAL PENCIL <-> FOUNTAIN INK: Crisp Diagonal 45/-45 Cross-Hatching + Razor-Sharp Facial Lines
-                    float oLum = luma(orig);
+                    // MASTER CHARCOAL PENCIL <-> FOUNTAIN INK: Clean Wall-Speckle-Free Outlines + Airy Readable Cross-Hatching
+                    float oLum = mix(luma(orig), pLum, 0.35);
                     float invBlur = 1.0 - clamp(pLum, 0.02, 0.98);
-                    float dodge = clamp(oLum / max(1.0 - invBlur * 0.88, 0.075), 0.0, 1.0);
+                    float dodge = clamp(oLum / max(1.0 - invBlur * 0.84, 0.095), 0.0, 1.0);
                     float shortSide = max(min(uTexSize.x, uTexSize.y), 1.0);
                     vec2 aUv = vUv * (uTexSize / shortSide);
                     float h1 = 0.5 + 0.5 * sin((aUv.x + aUv.y) * 440.0);
                     float h2 = 0.5 + 0.5 * sin((aUv.x - aUv.y) * 440.0);
-                    float midShadow = (1.0 - smoothstep(0.24, 0.66, pLum)) * (0.28 + 0.52 * h1);
-                    float deepShadow = (1.0 - smoothstep(0.06, 0.36, pLum)) * (0.38 + 0.54 * h2);
-                    float inkTh = mix(0.28, 0.11, uStyleParams.y);
-                    float stroke = smoothstep(inkTh, inkTh + 0.18, edge) * (0.72 + uStyleParams.y * 0.28);
-                    float tooth = paperTooth(vUv) * (0.025 + uStyleParams.z * 0.075);
-                    float graphite = clamp(dodge * (1.0 - max(midShadow * 0.62, deepShadow * 0.80)) * (1.0 - stroke * 0.88), 0.04, 0.99);
+                    // Open breathing graphite shading so face, eyes, moustache & hands stay expressive and readable
+                    float midShadow = (1.0 - smoothstep(0.20, 0.58, pLum)) * (0.12 + 0.54 * h1);
+                    float deepShadow = (1.0 - smoothstep(0.04, 0.25, pLum)) * (0.18 + 0.62 * h2);
+                    // Clean threshold with bright-wall speckle gate: preserves bold subject silhouettes while erasing plain-wall pores
+                    float brightGate = smoothstep(0.62, 0.90, pLum) * 0.13;
+                    float inkTh = mix(0.34, 0.19, uStyleParams.y) + brightGate;
+                    float stroke = smoothstep(inkTh, inkTh + 0.16, edge) * (0.74 + uStyleParams.y * 0.26);
+                    float tooth = paperTooth(vUv) * (0.022 + uStyleParams.z * 0.068);
+                    float graphite = clamp(dodge * (1.0 - max(midShadow * 0.56, deepShadow * 0.72)) * (1.0 - stroke * 0.86), 0.06, 0.99);
                     vec3 paperTint = vec3(0.976, 0.964, 0.934);
-                    vec3 charcoalCol = clamp(paperTint * graphite + vec3(tooth), 0.03, 0.98);
+                    vec3 charcoalCol = clamp(paperTint * graphite + vec3(tooth), 0.05, 0.98);
 
-                    // Crisp Fountain Pen & Ink morph via 4th dial (PENCIL <-> INK)
-                    float hatch1 = smoothstep(0.54, 0.86, h1);
-                    float hatch2 = smoothstep(0.56, 0.88, h2);
-                    float inkH = max(stroke, max((1.0 - smoothstep(0.22, 0.48, pLum)) * hatch1 * 0.82, (1.0 - smoothstep(0.08, 0.26, pLum)) * max(hatch2, 0.80)));
-                    vec3 inkCol = mix(paperTint + vec3(tooth * 0.5), vec3(0.035, 0.040, 0.065), clamp(inkH, 0.0, 1.0));
+                    // Crisp Fountain Pen & Ink morph via 4th dial (SHADE): airy cross-hatching on mid/dark tones, solid ink only in deepest blacks
+                    float hatch1 = smoothstep(0.56, 0.86, h1);
+                    float hatch2 = smoothstep(0.58, 0.88, h2);
+                    float midHatch = (1.0 - smoothstep(0.18, 0.44, pLum)) * hatch1 * 0.76;
+                    float crossHatch = (1.0 - smoothstep(0.06, 0.24, pLum)) * hatch2 * 0.82;
+                    float coreBlack = (1.0 - smoothstep(0.02, 0.11, pLum)) * 0.78;
+                    float inkH = max(stroke, max(midHatch, max(crossHatch, coreBlack)));
+                    vec3 inkCol = mix(paperTint + vec3(tooth * 0.5), vec3(0.045, 0.050, 0.072), clamp(inkH, 0.0, 1.0));
                     styled = mix(charcoalCol, inkCol, clamp(uStyleParams.w, 0.0, 1.0));
                 } else if (uArtStyle == 4) {
                     // FOUNTAIN PEN & INK ILLUSTRATION: Crisp Calligraphic Nib + Resolution-Independent Diagonal Cross-Hatching
@@ -2045,15 +2758,27 @@ class ProGpuPhotoRenderer(private val context: Context) {
                     float contour = smoothstep(0.18, 0.42, edge) * 0.24;
                     styled = clamp((chalk + vec3(tooth)) * (1.0 - contour), 0.08, 0.99);
                 } else if (uArtStyle == 6) {
-                    // WOODCUT ENGRAVING <-> CYANOTYPE SUN PRINT (Bold Sweeping Horizontal Linocut Waves!)
-                    float freq = 240.0 + uStyleParams.y * 360.0;
-                    float wave = 0.5 + 0.5 * sin(vUv.y * freq + sin(vUv.x * 36.0) * 2.2);
-                    float conLum = clamp((pLum - 0.5) * (0.85 + uStyleParams.z * 0.75) + 0.5, 0.0, 1.0);
-                    float carve = smoothstep(conLum - 0.14, conLum + 0.14, wave);
-                    float borderInk = smoothstep(0.16, 0.36, edge);
-                    float ink = (conLum < 0.14) ? 1.0 : ((conLum > 0.88) ? borderInk : max(borderInk, carve));
-                    vec3 ragPaper = vec3(0.965, 0.937, 0.878) + vec3(paperTooth(vUv) * 0.025);
-                    vec3 woodCol = mix(ragPaper, vec3(0.055, 0.045, 0.040), ink);
+                    // MASTER WOODCUT / BANKNOTE ENGRAVING <-> CYANOTYPE SUN PRINT
+                    // Fine contour-wrapping engraving lines + carved shadow detail (no flat black blobs, crystal-readable portraits!)
+                    float shortSide = max(min(uTexSize.x, uTexSize.y), 1.0);
+                    vec2 aUv = vUv * (uTexSize / shortSide);
+                    float detailLum = mix(pLum, luma(orig), 0.25);
+                    float conLum = clamp((detailLum - 0.5) * (0.88 + uStyleParams.z * 0.62) + 0.5, 0.0, 1.0);
+                    float freq = 380.0 + uStyleParams.y * 420.0;
+                    // Subtle luminance contour wrap makes carved lines sculpt 3D facial features & fabric folds!
+                    float wave = 0.5 + 0.5 * sin(aUv.y * freq + sin(aUv.x * 28.0) * 1.45 + pLum * 3.8);
+                    float crossWave = 0.5 + 0.5 * sin((aUv.x * 0.85 - aUv.y * 0.52) * (freq * 0.72));
+                    // Keep thin carved white grooves alive even in dark garments; only truest blacks fill solid ink
+                    float carveTone = clamp(conLum * 0.90 + 0.06, 0.05, 0.95);
+                    float carve = smoothstep(carveTone - 0.13, carveTone + 0.13, wave);
+                    float shadowCross = (1.0 - smoothstep(0.10, 0.34, conLum)) * smoothstep(0.42, 0.72, crossWave) * 0.72;
+                    float coreBlack = 1.0 - smoothstep(0.02, 0.075, conLum);
+                    float brightGate = smoothstep(0.64, 0.92, pLum) * 0.14;
+                    float borderInk = smoothstep(0.18 + brightGate, 0.38 + brightGate, edge);
+                    float highlightFade = 1.0 - smoothstep(0.82, 0.94, conLum);
+                    float ink = clamp(max(borderInk, max(coreBlack, max(carve * highlightFade, shadowCross))), 0.0, 1.0);
+                    vec3 ragPaper = vec3(0.968, 0.944, 0.892) + vec3(paperTooth(vUv) * 0.022);
+                    vec3 woodCol = mix(ragPaper, vec3(0.052, 0.046, 0.044), ink);
                     float s = conLum * conLum * (3.0 - 2.0 * conLum);
                     vec3 cyanCol = clamp(mix(vec3(0.025, 0.115, 0.295), vec3(0.94, 0.97, 0.995), pow(clamp(s * 1.05, 0.0, 1.0), 0.86)) + vec3(paperTooth(vUv) * 0.030), 0.02, 0.99);
                     styled = mix(woodCol, cyanCol, clamp(uStyleParams.w, 0.0, 1.0));
@@ -2098,16 +2823,40 @@ class ProGpuPhotoRenderer(private val context: Context) {
                     vec3 vinyl = mix(vec3(pLum), paint, 1.24) * (0.64 + 0.50 * diff) + paint * sss + vec3(spec + rim * 0.9);
                     styled = clamp(vinyl, 0.0, 1.0);
                 } else if (uArtStyle == 11) {
-                    // NEON CYBER EDGE: Coherent Flow Glow Lines (honors SENSE p1, NEON HUE p2, NIGHT DIM p3)
-                    float edgeTh = mix(0.26, 0.09, uStyleParams.y);
-                    float core = smoothstep(edgeTh, edgeTh + 0.20, edge);
-                    float halo = smoothstep(max(0.02, edgeTh - 0.08), edgeTh + 0.18, edge) * 0.58;
-                    float h = uStyleParams.z;
-                    vec3 cA = h < 0.33 ? vec3(0.04, 0.94, 1.0) : (h < 0.66 ? vec3(1.0, 0.16, 0.84) : vec3(0.35, 1.0, 0.35));
-                    vec3 cB = h < 0.33 ? vec3(1.0, 0.16, 0.84) : (h < 0.66 ? vec3(1.0, 0.72, 0.12) : vec3(0.10, 0.85, 1.0));
-                    vec3 neonCol = mix(cA, cB, clamp(vUv.x * 0.6 + vUv.y * 0.4, 0.0, 1.0));
-                    float bgKeep = mix(0.55, 0.10, uStyleParams.w);
-                    styled = clamp(paint * bgKeep + vec3(0.015, 0.02, 0.055) * uStyleParams.w + neonCol * (core * 1.18 + halo * 0.48), 0.0, 1.0);
+                    // MASTER CYBERPUNK NEON RIM: 3-Layer Glowing Gas-Tube Physics (White-Hot Core + Inner Tube Rim + Multi-Pass Optical Aura + Deep Midnight Studio Grade!)
+                    float edgeTh = mix(0.32, 0.12, uStyleParams.y);
+                    float core = smoothstep(edgeTh, edgeTh + 0.22, edge);
+                    // Tight saturated inner neon tube rim via 4-tap spatial halo around clean edge
+                    vec2 eOff = invSize * (2.6 + (min(uTexSize.x, uTexSize.y) / 1080.0) * 1.8);
+                    float eRing = (
+                        texture2D(uTexEdge, clamp(vUv + vec2(eOff.x, 0.0), 0.0, 1.0)).r +
+                        texture2D(uTexEdge, clamp(vUv - vec2(eOff.x, 0.0), 0.0, 1.0)).r +
+                        texture2D(uTexEdge, clamp(vUv + vec2(0.0, eOff.y), 0.0, 1.0)).r +
+                        texture2D(uTexEdge, clamp(vUv - vec2(0.0, eOff.y), 0.0, 1.0)).r
+                    ) * 0.25;
+                    float innerHalo = smoothstep(max(0.04, edgeTh - 0.10), edgeTh + 0.18, eRing);
+                    // Wide buttery multi-pass optical neon corona radiating out onto face & backdrop (bound to uTexTensor.r!)
+                    float wideAura = smoothstep(0.02, 0.34, tensor.r) * (0.55 + uStyleParams.y * 0.55);
+
+                    // Smooth continuous dual-color cyber neon spectrum (1:1 match with live preview HUE dial!)
+                    float hPhase = uStyleParams.z * 0.85;
+                    vec3 cA = clamp(vec3(0.5) + 0.5 * cos(6.28318 * (hPhase + vec3(0.55, 0.22, 0.02))), 0.02, 1.0);
+                    vec3 cB = clamp(vec3(0.5) + 0.5 * cos(6.28318 * (hPhase + 0.34 + vec3(0.55, 0.22, 0.02))), 0.02, 1.0);
+                    cA = pow(cA, vec3(0.72));
+                    cB = pow(cB, vec3(0.72));
+                    vec3 neonCol = mix(cA, cB, clamp(vUv.x * 0.58 + vUv.y * 0.42, 0.0, 1.0));
+                    vec3 hotCoreCol = mix(neonCol, vec3(1.0, 0.98, 1.0), 0.68);
+
+                    // Deep cyberpunk midnight-indigo studio backdrop (eliminates dull flat grey walls when DARK BG rises!)
+                    float darkAmt = clamp(uStyleParams.w, 0.0, 1.0);
+                    vec3 deepGrade = pow(clamp(paint, 0.0, 1.0), vec3(1.0 + darkAmt * 1.45)) * mix(1.0, 0.24, darkAmt);
+                    vec3 cyberTint = vec3(0.018, 0.024, 0.068) * darkAmt;
+                    vec3 backdrop = clamp(deepGrade * mix(vec3(1.0), vec3(0.84, 0.90, 1.12), darkAmt * 0.72) + cyberTint, 0.0, 1.0);
+
+                    // Physical optical neon light emission (wide atmospheric spill + saturated tube halo + incandescent filament core)
+                    vec3 spillLight = neonCol * (wideAura * 0.78 + innerHalo * 0.62);
+                    vec3 litBase = 1.0 - (1.0 - backdrop) * (1.0 - clamp(spillLight, 0.0, 0.92));
+                    styled = clamp(litBase + hotCoreCol * (core * 0.96) + neonCol * (innerHalo * 0.28), 0.0, 1.0);
                 } else if (uArtStyle == 12) {
                     // SABATTIER SILVER SOLARIZE: Smooth Archival Photographic Reversal Curve
                     vec3 s = vec3(
@@ -2204,9 +2953,10 @@ class ProGpuPhotoRenderer(private val context: Context) {
                         cel *= (1.0 - dotDark * htWeight);
                     }
 
-                    // Stage 5: Bold Coherent Ink Outline Rendering (user OUTLINE dial)
-                    float inkTh = mix(0.36, 0.14, uStyleParams.z);
-                    float ink = smoothstep(inkTh, inkTh + 0.16, edge) * clamp(0.35 + uStyleParams.z * 0.72, 0.0, 1.0);
+                    // Stage 5: Bold Coherent Ink Outline Rendering (user OUTLINE dial + bright-wall speckle gate for clean animation backgrounds)
+                    float brightWallGate = smoothstep(0.62, 0.90, lum) * 0.11;
+                    float inkTh = mix(0.38, 0.17, uStyleParams.z) + brightWallGate;
+                    float ink = smoothstep(inkTh, inkTh + 0.15, edge) * clamp(0.35 + uStyleParams.z * 0.72, 0.0, 1.0);
                     styled = mix(clamp(cel, 0.0, 1.0), vec3(0.028, 0.032, 0.058), ink);
                 } else if (uStyle == 2) {
                     // GRAPHIC NOVEL NOIR (Sin City / Mignola): Bold Ink Pools + Crisp Halftone Midtones + Coherent Ink
@@ -2222,23 +2972,24 @@ class ProGpuPhotoRenderer(private val context: Context) {
                     styled = mix(bwCol, vec3(0.86, 0.08, 0.14) * (0.45 + 0.55 * tone), redAccent * 0.85);
                 } else if (uStyle == 3) {
                     // MASTER JAPANESE MANGA INK <-> COMIC TINT <-> POP ART PRINT
-                    // Crisp resolution-independent Ben-Day screentone dots matching live preview density!
+                    // Crisp resolution-independent Ben-Day screentone dots + smooth shadow ramp (no hard black face blotches!) + clean wall outlines
                     float dialPitch = max(3.0, min(uTexSize.x, uTexSize.y) / mix(195.0, 88.0, uStyleParams.y));
-                    float inkTh = mix(0.28, 0.11, uStyleParams.z);
+                    float brightGate = smoothstep(0.58, 0.88, lum) * 0.12;
+                    float inkTh = mix(0.32, 0.16, uStyleParams.z) + brightGate;
                     float ink = smoothstep(inkTh, inkTh + 0.15, edge);
-                    float dotDark = screenDot(vUv, clamp(0.92 - lum * 1.15, 0.0, 1.0), dialPitch);
-                    float paper = 0.985;
-                    if (lum < 0.20) {
-                        paper = 0.032;
-                    } else if (lum < 0.68) {
-                        paper = mix(0.985, 0.08, dotDark);
-                    }
-                    float finalV = mix(paper, 0.020, ink);
+                    float dotDensity = clamp(0.88 - lum * 1.12, 0.0, 0.88);
+                    float dotDark = screenDot(vUv, dotDensity, dialPitch);
+                    // Smooth 3-tier manga tone: clean bright paper -> progressive halftone dots -> deep India ink only in truest blacks
+                    float toneMask = smoothstep(0.72, 0.54, lum);
+                    float deepInk = 1.0 - smoothstep(0.045, 0.135, lum);
+                    float dotPaper = mix(0.985, 0.14, dotDark * toneMask);
+                    float paper = mix(dotPaper, 0.032, deepInk);
+                    float finalV = mix(paper, 0.022, ink);
                     vec3 mangaCol = vec3(finalV * 0.992, finalV * 0.985, finalV * 0.968);
 
-                    // Stage A (COLOR 1%..45%): Authentic natural-hue graphic novel tint (no neon cyan wall at COLOR 25%!)
-                    vec3 natComic = clamp(mix(vec3(lum), smoothC, 1.25) * (0.42 + 0.65 * paper), 0.0, 1.0);
-                    vec3 tintedManga = mix(natComic, vec3(0.022, 0.024, 0.045), ink);
+                    // Stage A (COLOR 1%..45%): Authentic natural-hue graphic novel tint with readable shaded faces (no neon cyan wall!)
+                    vec3 natComic = clamp(mix(vec3(lum), smoothC, 1.28) * (0.46 + 0.62 * paper), 0.0, 1.0);
+                    vec3 tintedManga = mix(natComic, vec3(0.024, 0.026, 0.048), ink);
 
                     // Stage B (COLOR 45%..100%): Full Lichtenstein / Warhol Pop Art color planes
                     float chroma = max(max(smoothC.r, smoothC.g), smoothC.b) - min(min(smoothC.r, smoothC.g), smoothC.b);
@@ -2283,6 +3034,357 @@ class ProGpuPhotoRenderer(private val context: Context) {
                 }
 
                 gl_FragColor = vec4(mix(orig, styled, uIntensity), 1.0);
+            }
+        """
+
+        // PILLAR 5: CINEMA VOLUMETRIC NATURE SUITE (1:1 with Live Preview — Sunbeams, Refractive Rain, 3-Depth Bokeh Snow, FBM Rolling Mist, Bioluminescent Fireflies & Rose Petals)
+        private const val FS_NATURE_COMPOSITE = """
+            #ifdef GL_FRAGMENT_PRECISION_HIGH
+            precision highp float;
+            #else
+            precision mediump float;
+            #endif
+            varying vec2 vUv;
+            uniform sampler2D uTexOrig;
+            uniform int uNatureMode;
+            uniform float uIntensity;
+            uniform vec2 uTexSize;
+            uniform float uSeed;
+            uniform vec4 uStyleParams;
+
+            float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
+
+            float nHash(vec2 p) {
+                return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+            }
+
+            vec2 nHash2(vec2 p) {
+                return fract(sin(vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)))) * 43758.5453);
+            }
+
+            float nValue(vec2 p) {
+                vec2 i = floor(p);
+                vec2 f = fract(p);
+                vec2 u = f * f * (3.0 - 2.0 * f);
+                float a = nHash(i);
+                float b = nHash(i + vec2(1.0, 0.0));
+                float c = nHash(i + vec2(0.0, 1.0));
+                float d = nHash(i + vec2(1.0, 1.0));
+                return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+            }
+
+            float nFbm(vec2 p) {
+                float v = 0.0;
+                v += 0.54 * nValue(p);
+                p = p * 2.07 + vec2(13.1, 7.4);
+                v += 0.30 * nValue(p);
+                p = p * 2.05 + vec2(5.7, 19.3);
+                v += 0.16 * nValue(p);
+                return v;
+            }
+
+            void main() {
+                vec3 orig = texture2D(uTexOrig, vUv).rgb;
+                vec3 color = orig;
+                float aInt = clamp(uIntensity, 0.0, 1.0);
+                float p1 = uStyleParams.y;
+                float p2 = uStyleParams.z;
+                float p3 = uStyleParams.w;
+                float asp = clamp(uTexSize.x / max(uTexSize.y, 1.0), 0.45, 2.2);
+                float t = 14.5;
+                vec2 sUv = vUv;
+                float faceClear = smoothstep(0.11, 0.34, length((sUv - vec2(0.5, 0.44)) * vec2(1.15, 0.95)));
+
+                if (uNatureMode == 1) {
+                    // 1. MASTER GOLDEN-HOUR VOLUMETRIC SUNBEAMS: Multi-Shaft God Rays + Shadow-Gap Depth + In-Place Dust Sprinkle Control
+                    vec2 src = vec2(0.06 + p1 * 0.88, -0.10);
+                    vec2 d = (sUv - src) * vec2(asp, 1.0);
+                    float ang = atan(d.y, d.x);
+                    float dist = length(d);
+
+                    float r1 = pow(0.5 + 0.5 * sin(ang * 10.5 + 0.4), 3.2);
+                    float r2 = pow(0.5 + 0.5 * sin(ang * 19.0 - 1.3), 4.5);
+                    float r3 = pow(0.5 + 0.5 * sin(ang * 31.0 + 2.1), 5.5);
+                    float hazeTurb = 0.72 + 0.28 * nValue(vec2(ang * 5.0, dist * 3.4 - t * 0.12));
+                    float rayMask = clamp((r1 * 0.58 + r2 * 0.46 + r3 * 0.32) * hazeTurb, 0.0, 1.25);
+                    float beamFalloff = exp(-dist * 1.18) * smoothstep(0.0, 0.12, dist);
+                    float shafts = rayMask * beamFalloff;
+                    float solarCore = exp(-dist * 2.55) * 0.62;
+                    float softAura = exp(-dist * 1.35) * 0.24;
+
+                    float gapShade = (1.0 - clamp(shafts * 1.15 + solarCore, 0.0, 1.0));
+                    vec3 coolShadow = mix(vec3(1.0), vec3(0.84, 0.87, 0.94), gapShade * 0.36 * aInt);
+                    vec3 litBase = color * coolShadow;
+
+                    vec3 warmTint = mix(vec3(1.0, 0.94, 0.80), vec3(1.0, 0.68, 0.18), p2);
+                    vec3 beamCoreCol = mix(warmTint, vec3(1.0, 0.98, 0.90), 0.32);
+
+                    float glazeAmt = clamp((shafts * 0.58 + softAura * 0.42) * aInt, 0.0, 0.68);
+                    vec3 glazed = mix(litBase, litBase * mix(vec3(1.0), warmTint * 1.14, 0.78) + warmTint * 0.14, glazeAmt);
+                    vec3 lightAdd = (beamCoreCol * shafts * 0.62 + warmTint * solarCore * 0.54) * aInt;
+                    vec3 outC = 1.0 - (1.0 - glazed) * (1.0 - clamp(lightAdd, 0.0, 0.84));
+
+                    // 2-Layer fixed-grid backlit bokeh dust motes: DUST dial cleanly adds/removes sprinkles in place!
+                    if (p3 > 0.01) {
+                        vec2 mUv1 = vec2(sUv.x * asp, sUv.y) * 9.5 + vec2(t * 0.06, -t * 0.09);
+                        vec2 mc1 = floor(mUv1);
+                        vec2 mf1 = fract(mUv1);
+                        vec2 j1 = nHash2(mc1 + vec2(4.1, 9.7));
+                        float d1 = length(mf1 - (0.18 + j1 * 0.64));
+                        float rSz1 = 0.055 + j1.x * 0.095;
+                        float mote1 = smoothstep(rSz1, rSz1 * 0.18, d1) * step(0.96 - p3 * 0.44, nHash(mc1 + vec2(17.3, 2.9)));
+
+                        vec2 mUv2 = vec2(sUv.x * asp, sUv.y) * 19.0 + vec2(-t * 0.04, -t * 0.14);
+                        vec2 mc2 = floor(mUv2);
+                        vec2 mf2 = fract(mUv2);
+                        vec2 j2 = nHash2(mc2 + vec2(23.7, 5.3));
+                        float d2 = length(mf2 - (0.16 + j2 * 0.68));
+                        float rSz2 = 0.045 + j2.y * 0.065;
+                        float mote2 = smoothstep(rSz2, rSz2 * 0.15, d2) * step(0.97 - p3 * 0.42, nHash(mc2 + vec2(8.1, 31.4)));
+
+                        float beamBoost = 0.52 + clamp(shafts * 1.65 + solarCore, 0.0, 1.15);
+                        float dustGain = clamp(0.42 + p3 * 0.68, 0.0, 1.0);
+                        float dustGlow = (mote1 * 0.72 + mote2 * 0.58) * dustGain * beamBoost * aInt;
+                        vec3 dustCol = mix(warmTint, vec3(1.0, 0.98, 0.86), 0.55);
+                        outC = 1.0 - (1.0 - outC) * (1.0 - clamp(dustCol * dustGlow, 0.0, 0.86));
+                        outC = mix(outC, clamp(outC + dustCol * 0.24, 0.0, 1.0), clamp(dustGlow * 0.55, 0.0, 0.6));
+                    }
+                    outC = outC / (vec3(1.0) + max(outC - vec3(0.90), vec3(0.0)) * 0.55);
+                    color = clamp(outC, 0.0, 1.0);
+                } else if (uNatureMode == 2) {
+                    // 2. MASTER CINEMA MONSOON RAIN: Stable In-Place Sprinkle Count + Overcast Mood + Face-Clear Refractive Lens Droplets!
+                    float slant = (p2 - 0.5) * 0.62;
+
+                    float dropRim = 0.0;
+                    float dropSpec = 0.0;
+                    float dropShade = 0.0;
+                    vec3 baseCol = color;
+                    if (p3 > 0.01) {
+                        vec2 dGrid = vec2(sUv.x * asp, sUv.y) * vec2(5.2, 5.2) + vec2(0.0, -t * 0.05);
+                        vec2 dCell = floor(dGrid);
+                        vec2 dF = fract(dGrid);
+                        vec2 dj = nHash2(dCell + vec2(7.3, 14.9));
+                        float dActive = step(0.97 - p3 * 0.52, nHash(dCell + vec2(3.1, 29.4)));
+                        vec2 dCenter = 0.22 + dj * 0.56;
+                        vec2 dp = dF - dCenter;
+                        float tearY = dp.y * (dp.y < 0.0 ? 1.18 : 0.86);
+                        float dRad = 0.10 + dj.x * 0.11;
+                        float dDist = length(vec2(dp.x, tearY));
+                        float inDrop = smoothstep(dRad, dRad * 0.72, dDist) * dActive * (0.28 + 0.72 * faceClear);
+                        if (inDrop > 0.01) {
+                            vec2 refrOff = -(dp / max(dRad, 0.01)) * 0.024 * inDrop * aInt;
+                            vec3 refrCol = texture2D(uTexOrig, clamp(vUv + refrOff, 0.0, 1.0)).rgb;
+                            baseCol = mix(baseCol, refrCol * 1.06, inDrop * clamp(0.85 * aInt, 0.0, 0.95));
+                            dropSpec = smoothstep(dRad * 0.44, dRad * 0.08, length(dp - vec2(-dRad * 0.28, -dRad * 0.30))) * inDrop;
+                            dropRim = smoothstep(dRad * 0.62, dRad * 0.94, dDist) * inDrop * smoothstep(-dRad, dRad * 0.5, dp.y);
+                            dropShade = smoothstep(dRad * 0.74, dRad * 1.02, dDist) * (1.0 - smoothstep(dRad * 0.96, dRad * 1.12, dDist)) * dActive * (0.28 + 0.72 * faceClear);
+                        }
+                    }
+
+                    float bLum = luma(baseCol);
+                    vec3 overcast = mix(vec3(bLum), baseCol, 0.84) * vec3(0.89, 0.94, 1.03);
+                    overcast = clamp((overcast - 0.5) * 1.08 + 0.48, 0.0, 1.0);
+                    vec3 rainBase = mix(baseCol, overcast, 0.34 * aInt);
+
+                    // Fixed 3-depth streak grids: DENSITY (p1) smoothly adds/removes rain streaks in place!
+                    float streakVal = 0.0;
+                    if (p1 > 0.01) {
+                        vec2 rUv1 = vec2((sUv.x - sUv.y * slant) * asp, sUv.y) * vec2(22.0, 4.8) - vec2(0.0, t * 4.4);
+                        vec2 rc1 = floor(rUv1);
+                        vec2 rf1 = fract(rUv1);
+                        vec2 rj1 = nHash2(rc1 + vec2(2.7, 11.3));
+                        float x1 = abs(rf1.x - (0.18 + rj1.x * 0.64));
+                        float len1 = smoothstep(0.05, 0.34, rf1.y) * (1.0 - smoothstep(0.68, 0.96, rf1.y));
+                        float s1 = smoothstep(0.085, 0.014, x1) * len1 * step(0.98 - p1 * 0.62, nHash(rc1 + vec2(15.1, 3.7)));
+
+                        vec2 rUv2 = vec2((sUv.x - sUv.y * slant) * asp, sUv.y) * vec2(33.0, 6.8) - vec2(0.0, t * 3.1);
+                        vec2 rc2 = floor(rUv2);
+                        vec2 rf2 = fract(rUv2);
+                        vec2 rj2 = nHash2(rc2 + vec2(19.3, 7.7));
+                        float x2 = abs(rf2.x - (0.16 + rj2.x * 0.68));
+                        float len2 = smoothstep(0.08, 0.38, rf2.y) * (1.0 - smoothstep(0.66, 0.94, rf2.y));
+                        float s2 = smoothstep(0.095, 0.018, x2) * len2 * step(0.98 - p1 * 0.58, nHash(rc2 + vec2(27.9, 9.1)));
+
+                        vec2 rUv3 = vec2((sUv.x - sUv.y * slant) * asp, sUv.y) * vec2(48.0, 9.6) - vec2(0.0, t * 2.1);
+                        vec2 rc3 = floor(rUv3);
+                        vec2 rf3 = fract(rUv3);
+                        vec2 rj3 = nHash2(rc3 + vec2(41.2, 5.4));
+                        float x3 = abs(rf3.x - (0.15 + rj3.x * 0.70));
+                        float s3 = smoothstep(0.11, 0.025, x3) * smoothstep(0.10, 0.45, rf3.y) * (1.0 - smoothstep(0.62, 0.92, rf3.y)) * step(0.98 - p1 * 0.54, nHash(rc3 + vec2(8.3, 37.1)));
+
+                        streakVal = clamp((s1 * 0.72 + s2 * 0.46 + s3 * 0.26) * aInt, 0.0, 0.95);
+                    }
+                    vec3 streakCol = vec3(0.84, 0.93, 1.0);
+                    vec3 outR = mix(rainBase, vec3(0.92, 0.97, 1.0), streakVal * 0.56) + streakCol * (streakVal * 0.34);
+                    outR = outR * (1.0 - dropShade * 0.26 * aInt) + vec3(0.95, 0.99, 1.0) * (dropSpec * 0.74 + dropRim * 0.30) * aInt;
+                    color = clamp(outR, 0.0, 1.0);
+                } else if (uNatureMode == 3) {
+                    // 3. MASTER 3-DEPTH OPTICAL BOKEH SNOWFALL: Fixed-Grid In-Place Sprinkle Count + Face-Friendly Framing + Static Wind Slant!
+                    float drift = (p3 - 0.5) * 0.85;
+                    float sz = 0.055 + p1 * 0.135;
+
+                    vec3 winterBase = mix(color, color * vec3(0.91, 0.95, 1.02) * 0.94, 0.24 * aInt);
+
+                    float flk1 = 0.0;
+                    float rim1 = 0.0;
+                    float flk2 = 0.0;
+                    float flk3 = 0.0;
+                    if (p2 > 0.01) {
+                        // Layer 1: Close foreground creamy bokeh flakes (softened around center face so eyes/nose stay crisp!)
+                        vec2 pUv1 = vec2((sUv.x - sUv.y * drift * 0.35) * asp, sUv.y) * 5.2 + vec2(sin(sUv.y * 3.2 + t * 0.7) * 0.20, -t * 0.85);
+                        vec2 c1 = floor(pUv1);
+                        vec2 f1 = fract(pUv1);
+                        vec2 j1 = nHash2(c1 + vec2(11.7, 3.3));
+                        float r1 = sz * (1.10 + j1.y * 0.65);
+                        float d1 = length(f1 - (0.20 + j1 * 0.60));
+                        float h1 = step(0.97 - p2 * 0.48, nHash(c1 + vec2(21.1, 6.7))) * (0.18 + 0.82 * faceClear);
+                        flk1 = smoothstep(r1 * 1.18, r1 * 0.28, d1) * h1;
+                        rim1 = smoothstep(r1 * 1.24, r1 * 0.88, d1) * (1.0 - smoothstep(r1 * 0.90, r1 * 0.45, d1)) * h1;
+
+                        // Layer 2: Midground crisp falling snowflakes (in-place sprinkle count!)
+                        vec2 pUv2 = vec2((sUv.x - sUv.y * drift * 0.28) * asp, sUv.y) * 11.5 + vec2(cos(sUv.y * 4.5 + t * 0.9) * 0.22, -t * 1.18);
+                        vec2 c2 = floor(pUv2);
+                        vec2 f2 = fract(pUv2);
+                        vec2 j2 = nHash2(c2 + vec2(31.7, 17.1));
+                        float r2 = sz * (0.60 + j2.x * 0.48);
+                        float d2 = length(f2 - (0.18 + j2 * 0.64));
+                        flk2 = smoothstep(r2, r2 * 0.22, d2) * step(0.96 - p2 * 0.56, nHash(c2 + vec2(5.9, 29.3)));
+
+                        // Layer 3: Distant fine winter flurry crystals
+                        vec2 pUv3 = vec2((sUv.x - sUv.y * drift * 0.20) * asp, sUv.y) * 21.5 + vec2(sin(sUv.y * 6.0 - t * 0.6) * 0.18, -t * 0.68);
+                        vec2 c3 = floor(pUv3);
+                        vec2 f3 = fract(pUv3);
+                        vec2 j3 = nHash2(c3 + vec2(47.3, 12.9));
+                        float r3 = sz * (0.38 + j3.y * 0.34);
+                        float d3 = length(f3 - (0.16 + j3 * 0.68));
+                        flk3 = smoothstep(r3, r3 * 0.20, d3) * step(0.96 - p2 * 0.58, nHash(c3 + vec2(13.7, 41.1)));
+                    }
+
+                    float snowAlpha = clamp((flk1 * 0.72 + flk2 * 0.88 + flk3 * 0.54) * aInt, 0.0, 0.96);
+                    vec3 snowCol = vec3(0.97, 0.99, 1.0);
+                    vec3 outS = winterBase * (1.0 - rim1 * 0.14 * aInt);
+                    outS = mix(outS, snowCol, snowAlpha * 0.78) + snowCol * (snowAlpha * 0.24);
+                    color = clamp(outS, 0.0, 1.0);
+                } else if (uNatureMode == 4) {
+                    // 4. MASTER VOLUMETRIC ROLLING FBM MIST: Static WYSIWYG Organic Cloud Banks + Atmospheric Horizon Scatter
+                    float fogLine = 1.0 - clamp(0.14 + p1 * 0.78, 0.14, 0.92);
+                    float softSpan = 0.14 + p2 * 0.42;
+
+                    float cloudA = nFbm(vec2(sUv.x * asp * 2.6 + t * 0.07, sUv.y * 3.1 - t * 0.03));
+                    float cloudB = nFbm(vec2(sUv.x * asp * 4.8 - t * 0.05 + cloudA * 0.8, sUv.y * 5.2 + t * 0.02));
+                    float billow = clamp(cloudA * 0.62 + cloudB * 0.38, 0.0, 1.0);
+
+                    float organicTop = fogLine + (billow - 0.5) * (0.20 + p2 * 0.24);
+                    float heightMask = smoothstep(organicTop - softSpan, organicTop + softSpan * 0.72, sUv.y);
+                    float upperWisp = smoothstep(organicTop - softSpan * 1.55, organicTop + 0.04, sUv.y) * smoothstep(0.46, 0.86, billow) * 0.38;
+                    float fogDensity = clamp((heightMask * (0.52 + 0.58 * billow) + upperWisp) * aInt * (0.64 + p2 * 0.36), 0.0, 0.90);
+
+                    vec3 fogBase = mix(vec3(0.76, 0.85, 0.95), vec3(0.99, 0.88, 0.70), p3);
+                    vec3 fogHighlight = mix(vec3(0.92, 0.96, 1.0), vec3(1.0, 0.95, 0.84), p3);
+                    vec3 fogShade = mix(vec3(0.48, 0.58, 0.72), vec3(0.74, 0.60, 0.46), p3);
+
+                    vec3 mistyScene = mix(color, color * mix(vec3(0.86, 0.90, 0.96), vec3(0.96, 0.91, 0.84), p3), aInt * 0.28);
+                    vec3 cloudCol = mix(fogShade, mix(fogBase, fogHighlight, smoothstep(0.32, 0.78, billow)), 0.78);
+                    float crestGlow = exp(-pow((sUv.y - organicTop) * 5.5, 2.0)) * billow * 0.24 * aInt;
+                    vec3 outM = mix(mistyScene, cloudCol, fogDensity);
+                    outM = 1.0 - (1.0 - outM) * (1.0 - clamp(fogHighlight * crestGlow, 0.0, 0.45));
+                    color = clamp(outM, 0.0, 1.0);
+                } else if (uNatureMode == 5) {
+                    // 5. MASTER BIOLUMINESCENT FIREFLIES & ROSE PETALS: Fixed-Grid In-Place Count Control + Face-Friendly Framing!
+                    float orbRad = 0.065 + p2 * 0.135;
+                    float petalBlend = clamp(p3, 0.0, 1.0);
+
+                    vec3 twiTint = mix(vec3(0.86, 0.90, 1.02), vec3(0.98, 0.90, 0.95), petalBlend);
+                    vec3 baseF = mix(color, pow(clamp(color, 0.0, 1.0), vec3(1.12)) * twiTint, 0.26 * aInt);
+
+                    vec3 glowAcc = vec3(0.0);
+                    vec3 petalColAcc = vec3(0.0);
+                    float petalMaskAcc = 0.0;
+
+                    if (p1 > 0.01) {
+                        // Layer 1: Foreground dreamy fireflies / cupped rose petals (softened in center face zone)
+                        vec2 g1 = vec2(sUv.x * asp, sUv.y) * 5.4 + vec2(sin(t * 0.38 + sUv.y * 2.8) * 0.26, cos(t * 0.32 + sUv.x * 2.4) * 0.22 - t * 0.14);
+                        vec2 c1 = floor(g1);
+                        vec2 f1 = fract(g1);
+                        vec2 j1 = nHash2(c1 + vec2(9.1, 17.3));
+                        float id1 = nHash(c1 + vec2(3.7, 25.1));
+                        float active1 = step(0.96 - p1 * 0.54, id1);
+                        vec2 pos1 = 0.22 + j1 * 0.56 + vec2(sin(t * 1.1 + id1 * 18.0), cos(t * 0.9 + id1 * 14.0)) * 0.08;
+                        vec2 dp1 = f1 - pos1;
+                        float pulse1 = 0.80 + 0.20 * sin(t * 2.4 + id1 * 24.0);
+                        float isPetal1 = step(1.0 - petalBlend, fract(id1 * 7.13));
+                        float fgKeep = 0.22 + 0.78 * faceClear;
+
+                        if (active1 > 0.5) {
+                            if (isPetal1 < 0.5) {
+                                float d1 = length(dp1);
+                                float core1 = smoothstep(orbRad * 0.42, 0.0, d1);
+                                float inner1 = smoothstep(orbRad * 1.05, orbRad * 0.10, d1);
+                                float halo1 = exp(-d1 / max(orbRad * 0.95, 0.01)) * 0.55;
+                                vec3 ffCol = vec3(1.0, 0.98, 0.86) * core1 * 0.95 + vec3(1.0, 0.82, 0.22) * inner1 * 0.80 + vec3(0.98, 0.62, 0.10) * halo1;
+                                glowAcc += ffCol * pulse1 * fgKeep;
+                            } else {
+                                float rot1 = id1 * 6.283 + t * 0.7;
+                                float cs1 = cos(rot1); float sn1 = sin(rot1);
+                                vec2 rp1 = vec2(dp1.x * cs1 - dp1.y * sn1, dp1.x * sn1 + dp1.y * cs1);
+                                float pSz1 = orbRad * (1.20 + j1.y * 0.58);
+                                float curveY = rp1.y - (rp1.x * rp1.x) / max(pSz1 * 2.4, 0.01);
+                                float pDist = length(vec2(rp1.x / max(pSz1 * 1.15, 0.01), curveY / max(pSz1 * 0.68, 0.01)));
+                                float pMask = smoothstep(1.0, 0.74, pDist) * fgKeep;
+                                float pShade = clamp(0.55 + 0.45 * (rp1.y / max(pSz1, 0.01)), 0.0, 1.0);
+                                vec3 roseCol = mix(vec3(0.86, 0.16, 0.42), vec3(1.0, 0.76, 0.86), pShade);
+                                petalColAcc = mix(petalColAcc, roseCol, pMask);
+                                petalMaskAcc = max(petalMaskAcc, pMask * 0.92);
+                                glowAcc += vec3(1.0, 0.45, 0.68) * smoothstep(1.6, 0.4, pDist) * 0.22 * fgKeep;
+                            }
+                        }
+
+                        // Layer 2: Midground crisp twinkling fireflies / delicate sakura petals
+                        vec2 g2 = vec2(sUv.x * asp, sUv.y) * 10.8 + vec2(cos(t * 0.45 + sUv.y * 3.8) * 0.22, sin(t * 0.40 + sUv.x * 3.2) * 0.20 - t * 0.20);
+                        vec2 c2 = floor(g2);
+                        vec2 f2 = fract(g2);
+                        vec2 j2 = nHash2(c2 + vec2(27.4, 5.9));
+                        float id2 = nHash(c2 + vec2(14.9, 39.2));
+                        float active2 = step(0.96 - p1 * 0.58, id2);
+                        vec2 pos2 = 0.20 + j2 * 0.60 + vec2(cos(t * 1.3 + id2 * 22.0), sin(t * 1.1 + id2 * 16.0)) * 0.07;
+                        vec2 dp2 = f2 - pos2;
+                        float pulse2 = 0.80 + 0.20 * sin(t * 3.1 + id2 * 31.0);
+                        float isPetal2 = step(1.0 - petalBlend, fract(id2 * 5.79));
+
+                        if (active2 > 0.5) {
+                            if (isPetal2 < 0.5) {
+                                float d2 = length(dp2);
+                                float r2 = orbRad * 0.78;
+                                float core2 = smoothstep(r2 * 0.45, 0.0, d2);
+                                float inner2 = smoothstep(r2 * 1.10, r2 * 0.10, d2);
+                                float halo2 = exp(-d2 / max(r2 * 0.90, 0.01)) * 0.48;
+                                vec3 ffCol2 = vec3(1.0, 0.99, 0.88) * core2 * 0.90 + vec3(0.98, 0.88, 0.28) * inner2 * 0.72 + vec3(0.92, 0.68, 0.12) * halo2;
+                                glowAcc += ffCol2 * pulse2;
+                            } else {
+                                float rot2 = id2 * 6.283 - t * 0.9;
+                                float cs2 = cos(rot2); float sn2 = sin(rot2);
+                                vec2 rp2 = vec2(dp2.x * cs2 - dp2.y * sn2, dp2.x * sn2 + dp2.y * cs2);
+                                float pSz2 = orbRad * (0.95 + j2.x * 0.45);
+                                float curveY2 = rp2.y - (rp2.x * rp2.x) / max(pSz2 * 2.4, 0.01);
+                                float pDist2 = length(vec2(rp2.x / max(pSz2 * 1.12, 0.01), curveY2 / max(pSz2 * 0.66, 0.01)));
+                                float pMask2 = smoothstep(1.0, 0.72, pDist2);
+                                float pShade2 = clamp(0.55 + 0.45 * (rp2.y / max(pSz2, 0.01)), 0.0, 1.0);
+                                vec3 roseCol2 = mix(vec3(0.90, 0.22, 0.48), vec3(1.0, 0.82, 0.90), pShade2);
+                                petalColAcc = mix(petalColAcc, roseCol2, pMask2 * (1.0 - petalMaskAcc * 0.5));
+                                petalMaskAcc = max(petalMaskAcc, pMask2 * 0.85);
+                                glowAcc += vec3(1.0, 0.50, 0.72) * smoothstep(1.5, 0.4, pDist2) * 0.18;
+                            }
+                        }
+                    }
+
+                    vec3 outF = mix(baseF, petalColAcc, petalMaskAcc * aInt);
+                    vec3 scaledGlow = clamp(glowAcc * aInt * 0.95, 0.0, 0.94);
+                    outF = 1.0 - (1.0 - outF) * (1.0 - scaledGlow);
+                    outF = clamp(outF + glowAcc * aInt * 0.24, 0.0, 1.0);
+                    color = outF;
+                }
+
+                gl_FragColor = vec4(clamp(color, 0.0, 1.0), 1.0);
             }
         """
     }
