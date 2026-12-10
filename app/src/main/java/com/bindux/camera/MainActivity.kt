@@ -8646,8 +8646,8 @@ class MainActivity : AppCompatActivity() {
                         Log.e(TAG, "Failed decoding photo gallery thumbnail", e)
                     }
                 }
-                if (thumb != null) {
-                    applyGalleryThumbnailBitmap(thumb)
+                thumb?.let { resolvedThumb ->
+                    applyGalleryThumbnailBitmap(resolvedThumb)
                 }
                 return@execute
             }
