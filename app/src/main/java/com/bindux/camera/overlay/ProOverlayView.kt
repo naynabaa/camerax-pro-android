@@ -2642,15 +2642,7 @@ class ProOverlayView @JvmOverloads constructor(
                 needsAnim = true
             }
             "vhs_tape" -> {
-                // Scanlines, RGB chroma bleed, and tracking snow bars are rendered directly in GPU GLSL for 1:1 Photo/Video parity
-                val vhsPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.parseColor("#D9F8FAFC")
-                    textSize = dpToPx(12f)
-                    typeface = Typeface.MONOSPACE
-                    isFakeBoldText = true
-                    setShadowLayer(dpToPx(2f), 0f, 0f, Color.BLACK)
-                }
-                canvas.drawText("PLAY ▶   SP", dpToPx(20f), dpToPx(86f), vhsPaint)
+                // Scanlines, RGB chroma bleed, tape softness, and tracking snow bars are rendered 1:1 in GPU GLSL
             }
             "crt_monitor" -> {
                 // CRT scanlines, RGB phosphor aperture grille, curvature & tube bezel are rendered directly in GPU GLSL
@@ -2733,9 +2725,9 @@ class ProOverlayView @JvmOverloads constructor(
             }
         }
 
-        // 1. Film Grain (Animated 35mm emulsion noise + fine Ilford B&W grain + Vintage Super 8 + 16mm Docu)
+        // 1. Film Grain (Animated 35mm emulsion noise + fine Ilford B&W grain + 16mm Docu; Super 8 grain is rendered in GPU GLSL)
         val isIlfordGrain = activeFilterPreset.lowercase() == "ilford_grain" || activeFilterPreset.lowercase() == "filter_ilford_grain"
-        val isFilmGrainEffect = effect == "film_grain" || effect == "vintage_super8" || effect == "film_16mm"
+        val isFilmGrainEffect = effect == "film_grain" || effect == "film_16mm"
         if (enableFilmGrain || isIlfordGrain || isFilmGrainEffect) {
             val random = java.util.Random(System.currentTimeMillis() / 75)
             val step = dpToPx(if (isIlfordGrain && !enableFilmGrain && !isFilmGrainEffect) 16f else 22f).toInt().coerceAtLeast(12)

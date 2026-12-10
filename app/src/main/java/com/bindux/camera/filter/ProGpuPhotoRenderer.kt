@@ -1982,55 +1982,61 @@ class ProGpuPhotoRenderer(private val context: Context) {
                     float g = analogGrain(vUv, uSeed) * (0.20 * uIntensity) * gMask;
                     outC = clamp(orig + vec3(g), 0.0, 1.0);
                 } else if (uOptMode == 8) {
-                    // Authentic Super 8mm Vintage Film (Left Sprocket Strip + Moody Kodachrome + Dust Motes + Vertical Scratch + Warm Leak!)
+                    // MASTER SUPER 8MM KODACHROME FILM (1:1 Static WYSIWYG Parity with Live Photo Preview!)
+                    float pInt   = uIntensity;
+                    float pGate  = uStyleParams.y;
+                    float pDust  = uStyleParams.z;
+                    float pExp   = uStyleParams.w;
                     vec3 halo = texture2D(uTexAux, vUv).rgb;
-                    vec3 c = orig;
-                    float l = luma(c);
-                    // Moody Kodachrome 8mm film contrast (rich deep shadows, warm amber midtones — never washed out!)
-                    c = mix(vec3(l), c, 1.0 - 0.28 * uIntensity);
-                    c = clamp((c - 0.48) * (1.0 + 0.28 * uIntensity) + 0.44, 0.0, 1.0);
-                    float expMod = mix(0.84, 0.98, uStyleParams.w);
-                    c = clamp(c * vec3(1.08, 0.98, 0.78) * expMod + vec3(0.022, 0.012, -0.015) * uIntensity, 0.0, 1.0);
-                    c = 1.0 - (1.0 - c) * (1.0 - clamp(halo * (0.38 * uIntensity), 0.0, 0.42));
-                    // Subtle warm corner film burn
-                    float leak = exp(-length((vUv - vec2(0.94, 0.14)) * vec2(1.45, 1.05)) * 2.9) * 0.36 * uIntensity;
-                    c = clamp(c + vec3(1.0, 0.46, 0.14) * leak, 0.0, 1.0);
-                    // Projector lens vignette
-                    vec2 vd = (vUv - 0.5) * 1.48;
-                    float vig = clamp(1.0 - dot(vd, vd) * 0.62, 0.22, 1.0);
-                    c *= mix(1.0, vig, 0.82 * uIntensity);
-                    // Resolution-independent film grain + floating white dust specks + organic vertical projector scratch
-                    float gCell = fract(sin(dot(floor(vUv * vec2(260.0, 340.0)) + uSeed * 17.0, vec2(127.1, 311.7))) * 43758.5453);
-                    float grain = (gCell - 0.5) * (0.10 + uStyleParams.z * 0.16) * uIntensity;
-                    vec2 dustGrid = vUv * vec2(32.0, 44.0);
-                    vec2 dustCell = floor(dustGrid);
-                    vec2 dustF = fract(dustGrid) - 0.5;
-                    float dRand = fract(sin(dot(dustCell + vec2(uSeed * 31.0, uSeed * 19.0), vec2(127.1, 311.7))) * 43758.5453);
-                    float dustSpot = step(0.965 - uStyleParams.z * 0.045, dRand) * (1.0 - smoothstep(0.04, 0.18, length(dustF))) * (0.45 + uStyleParams.z * 0.55) * uIntensity;
-                    float scratchX = abs(vUv.x - (0.32 + fract(uSeed * 7.3) * 0.42));
-                    float scratchLine = (1.0 - smoothstep(0.0, 0.0022, scratchX)) * uStyleParams.z * 0.36 * uIntensity;
-                    c = clamp(c + vec3(grain) + vec3(0.98, 0.94, 0.84) * (dustSpot * 0.65 + scratchLine), 0.0, 1.0);
-                    // Iconic 8mm Left Black Film Rail + Crisp Cream Sprocket Perforations + Right Gate Rail (honors GATE p1)
-                    float gateOn = smoothstep(0.05, 0.25, uStyleParams.y) * uIntensity;
-                    float railW = 0.058 * (0.65 + uStyleParams.y * 0.45);
-                    if (gateOn > 0.01 && vUv.x < railW) {
-                        vec3 railCol = vec3(0.025, 0.025, 0.032);
-                        float spY = fract(vUv.y * 9.0 + 0.15);
-                        float inSpX = step(railW * 0.22, vUv.x) * step(vUv.x, railW * 0.78);
-                        float inSpY = step(0.32, spY) * step(spY, 0.68);
-                        vec2 spD = abs(vec2((vUv.x - railW * 0.5) / max(railW * 0.28, 0.001), (spY - 0.5) / 0.18)) - vec2(0.75, 0.72);
-                        float spRound = 1.0 - smoothstep(0.0, 0.18, length(max(spD, 0.0)) - 0.15);
-                        float hole = clamp(inSpX * inSpY + spRound * 0.9, 0.0, 1.0);
-                        vec3 stripCol = mix(railCol, vec3(0.95, 0.92, 0.84), hole * 0.90);
-                        c = mix(c, stripCol, gateOn);
-                    } else if (gateOn > 0.01 && vUv.x > 1.0 - railW * 0.32) {
-                        c = mix(c, vec3(0.025, 0.025, 0.032), gateOn);
+                    float l8 = luma(orig);
+                    // Rich Kodachrome 40 palette (warm highlights, gentle shadow toe lift — never muddy/crushed!)
+                    vec3 c = mix(vec3(l8), orig, 0.84);
+                    c = clamp((c - 0.46) * 1.18 + 0.48, 0.0, 1.0);
+                    float expGain = mix(0.86, 1.12, pExp);
+                    c = clamp(c * vec3(1.07, 1.00, 0.84) * expGain + vec3(0.024, 0.015, -0.008), 0.0, 1.0);
+                    c = 1.0 - (1.0 - c) * (1.0 - clamp(halo * 0.22, 0.0, 0.28));
+                    // Warm corner film kiss (screen-blended)
+                    float leak8 = exp(-length((vUv - vec2(0.95, 0.12)) * vec2(1.50, 1.05)) * 3.1) * 0.28;
+                    c = 1.0 - (1.0 - c) * (1.0 - clamp(vec3(1.0, 0.48, 0.14) * leak8, 0.0, 0.55));
+                    // Optical 8mm projector lens vignette
+                    vec2 vd8 = (vUv - 0.5) * 1.38;
+                    c *= clamp(1.0 - dot(vd8, vd8) * 0.48, 0.42, 1.0);
+                    // Fine silver-halide emulsion grain + microscopic irregular dust motes + 2 delicate hairline scratches
+                    float gMask = 0.35 + 0.85 * (4.0 * l8 * (1.0 - l8));
+                    float gr = (hash21(floor(vUv * vec2(280.0, 380.0)) + vec2(11.3, 7.1)) - 0.5) * (0.065 + pDust * 0.11) * gMask;
+                    vec2 dGrid = vUv * vec2(44.0, 62.0);
+                    vec2 dCell = floor(dGrid);
+                    vec2 dF = fract(dGrid);
+                    float dR1 = hash21(dCell + vec2(3.7, 9.1));
+                    float dR2 = hash21(dCell + vec2(19.4, 5.3));
+                    vec2 dPos = vec2(0.24 + dR1 * 0.52, 0.24 + dR2 * 0.52);
+                    float dRad = 0.028 + dR2 * 0.042;
+                    float dustLight = step(0.982 - pDust * 0.030, dR1) * smoothstep(dRad, dRad * 0.2, length(dF - dPos)) * (0.35 + pDust * 0.55);
+                    float dustDark  = step(0.986 - pDust * 0.022, dR2) * smoothstep(dRad * 0.85, dRad * 0.15, length(dF - dPos)) * (0.28 + pDust * 0.40);
+                    float scr1 = (1.0 - smoothstep(0.0, 0.0018, abs(vUv.x - 0.29))) * smoothstep(0.12, 0.45, hash21(vec2(floor(vUv.y * 14.0), 4.2))) * pDust * 0.26;
+                    float scr2 = (1.0 - smoothstep(0.0, 0.0014, abs(vUv.x - 0.74))) * smoothstep(0.28, 0.62, hash21(vec2(floor(vUv.y * 11.0), 8.9))) * pDust * 0.18;
+                    c = clamp(c + vec3(gr) + vec3(0.98, 0.94, 0.84) * (dustLight * 0.55 + scr1) - vec3(dustDark * 0.35 + scr2 * 0.55), 0.0, 1.0);
+                    // Iconic Super-8 Left Film Rail + Tall Rounded Cream Sprockets + Rounded Gate Corners (honors GATE p1)
+                    float gateOn = smoothstep(0.04, 0.22, pGate);
+                    float railW = 0.056 * (0.68 + pGate * 0.42);
+                    if (gateOn > 0.01) {
+                        if (vUv.x < railW) {
+                            vec3 railCol = vec3(0.022, 0.022, 0.028);
+                            float spY = fract(vUv.y * 5.5 + 0.22);
+                            vec2 spD = abs(vec2((vUv.x - railW * 0.50) / max(railW * 0.29, 0.001), (spY - 0.5) / 0.20)) - vec2(0.70, 0.72);
+                            float hole = 1.0 - smoothstep(0.0, 0.16, length(max(spD, 0.0)) - 0.18);
+                            vec3 stripCol = mix(railCol, vec3(0.95, 0.92, 0.84), hole * 0.92);
+                            c = mix(c, stripCol, gateOn);
+                        } else if (vUv.x > 1.0 - railW * 0.26) {
+                            c = mix(c, vec3(0.022, 0.022, 0.028), gateOn);
+                        } else {
+                            float innerX = (vUv.x - railW) / max(1.0 - railW * 1.26, 0.5);
+                            vec2 q = abs(vec2(innerX, vUv.y) - 0.5) - vec2(0.455, 0.462);
+                            float gMask8 = 1.0 - smoothstep(0.0, 0.012, length(max(q, 0.0)) - 0.036);
+                            c = mix(c, c * gMask8, gateOn);
+                        }
                     }
-                    // Rounded inner film gate corners
-                    vec2 q = abs(vec2((vUv.x - railW * 0.45) / max(1.0 - railW * 0.75, 0.5), vUv.y) - 0.5) - vec2(0.455, 0.465);
-                    float gateDist = length(max(q, 0.0)) - 0.032;
-                    float gateMask = 1.0 - smoothstep(0.0, 0.010, gateDist) * gateOn;
-                    outC = c * gateMask;
+                    outC = mix(orig, clamp(c, 0.0, 1.0), pInt);
                 } else if (uOptMode == 9) {
                     // 16mm Documentary Film
                     float l = luma(orig);
@@ -2043,62 +2049,70 @@ class ProGpuPhotoRenderer(private val context: Context) {
                     float v = pow(1.0 / sqrt(1.0 + dot(d, d)), 3.2);
                     outC = c * mix(1.0, v, 0.55 * uIntensity);
                 } else if (uOptMode == 10) {
-                    // Analog 90s VHS Tape (True Horizontal R/B Chroma Bleed + Crisp 240-line Scanlines + White Tracking Bars & Tape Tear!)
-                    float bleedAmt = (0.005 + uStyleParams.y * 0.022) * uIntensity;
-                    float trackCenter = 0.24 + fract(uSeed * 3.7) * 0.46;
-                    float trackBand1 = exp(-pow((vUv.y - trackCenter) / 0.026, 2.0)) * (0.28 + uStyleParams.z * 0.72) * uIntensity;
-                    float trackBand2 = exp(-pow((vUv.y - 0.94) / 0.018, 2.0)) * (0.35 + uStyleParams.z * 0.65) * uIntensity;
+                    // MASTER 1990s ANALOG VHS CAMCORDER (1:1 Static WYSIWYG Parity with Live Photo Preview!)
+                    float pInt   = uIntensity;
+                    float pBleed = uStyleParams.y;
+                    float pTrack = uStyleParams.z;
+                    float pSoft  = uStyleParams.w;
+                    float bleedAmt = (0.004 + pBleed * 0.017) * pInt;
+                    float trackOn = smoothstep(0.03, 0.15, pTrack);
+                    float trackBand1 = exp(-pow((vUv.y - 0.78) / 0.024, 2.0)) * (0.24 + pTrack * 0.76) * trackOn;
+                    float trackBand2 = exp(-pow((vUv.y - 0.962) / 0.016, 2.0)) * (0.34 + pTrack * 0.66) * trackOn;
                     float lineRow = floor(vUv.y * 220.0);
-                    float rowRand = fract(sin(lineRow * 91.7 + uSeed * 41.0) * 43758.5453);
-                    float tearWave = (rowRand - 0.5) * (0.003 + (trackBand1 + trackBand2) * 0.026) * uIntensity;
+                    float rowRand = hash21(vec2(lineRow, 17.3));
+                    float tearWave = (rowRand - 0.5) * (0.002 + (trackBand1 + trackBand2) * 0.024) * pInt;
                     vec2 u = clamp(vUv + vec2(tearWave, 0.0), 0.0, 1.0);
-                    // Authentic Red-left / Cyan-Blue-right analog chroma bleed (exact VHS color fringing!)
                     float rShift = texture2D(uTexOrig, clamp(u + vec2(-bleedAmt, 0.0), 0.0, 1.0)).r;
                     float gBase  = texture2D(uTexOrig, u).g;
                     float bShift = texture2D(uTexOrig, clamp(u + vec2( bleedAmt, 0.0), 0.0, 1.0)).b;
                     vec3 chromaRgb = vec3(rShift, gBase, bShift);
-                    // Soft magnetic-tape glow (SOFT dial p3)
-                    vec3 softTap = (texture2D(uTexOrig, clamp(u - vec2(bleedAmt * 0.55, 0.0), 0.0, 1.0)).rgb +
-                                    texture2D(uTexOrig, clamp(u + vec2(bleedAmt * 0.55, 0.0), 0.0, 1.0)).rgb) * 0.5;
-                    vec3 vhs = mix(chromaRgb, mix(chromaRgb, softTap, 0.55) + vec3(0.03, 0.025, 0.035), uStyleParams.w * 0.65 * uIntensity);
-                    // Resolution-independent 240-line VHS scanlines (always crisp & visible on 12MP–50MP photos!)
-                    float scan = 1.0 - (0.14 * uIntensity) * (0.5 + 0.5 * sin(vUv.y * 620.0));
-                    // Horizontal white VHS static snow dashes inside tracking bars + subtle frame snow
-                    float snowDash = step(0.76 - uStyleParams.z * 0.24, fract(sin(dot(floor(vec2(vUv.x * 46.0, vUv.y * 220.0)) + uSeed * 23.0, vec2(127.1, 311.7))) * 43758.5453));
-                    float snowStr = (trackBand1 * (0.38 + snowDash * 0.72) + trackBand2 * (0.42 + snowDash * 0.85));
-                    float tapeNoise = (fract(sin(dot(floor(vUv * vec2(320.0, 240.0)) + uSeed * 13.0, vec2(269.5, 183.3))) * 43758.5453) - 0.5) * 0.08 * uIntensity;
-                    outC = clamp(vhs * scan + vec3(snowStr * 0.58 + tapeNoise), 0.0, 1.0);
+                    // Magnetic tape horizontal softness (honors SOFT p3 without washing into flat gray)
+                    float softSpan = max(bleedAmt * 0.62, 0.0035 * pSoft);
+                    vec3 softTap = (texture2D(uTexOrig, clamp(u - vec2(softSpan, 0.0), 0.0, 1.0)).rgb +
+                                    texture2D(uTexOrig, clamp(u + vec2(softSpan, 0.0), 0.0, 1.0)).rgb) * 0.5;
+                    vec3 vhs = mix(chromaRgb, mix(chromaRgb, softTap, 0.58) * vec3(1.03, 0.99, 1.04) + vec3(0.022, 0.018, 0.028), pSoft * 0.68);
+                    // Crisp 240-line VHS scanlines + white horizontal static dashes inside tracking bands
+                    float scan = 1.0 - 0.13 * (0.5 + 0.5 * sin(vUv.y * 620.0));
+                    float snowDash = step(0.74 - pTrack * 0.24, hash21(floor(vec2(vUv.x * 48.0, vUv.y * 220.0)) + vec2(13.7, 5.1)));
+                    float snowStr = (trackBand1 * (0.32 + snowDash * 0.68) + trackBand2 * (0.38 + snowDash * 0.80)) * 0.56;
+                    float tapeNoise = (hash21(floor(vUv * vec2(300.0, 240.0)) + vec2(9.1, 21.7)) - 0.5) * 0.065;
+                    vec3 vhsOut = clamp(vhs * scan + vec3(snowStr + tapeNoise), 0.0, 1.0);
+                    outC = mix(orig, vhsOut, pInt);
                 } else if (uOptMode == 11) {
-                    // Retro Phosphor CRT TV Monitor (Bold Visible Scanlines + RGB Trinitron Aperture Grille + Curved Glass Bezel!)
+                    // MASTER RETRO TRINITRON CRT TV (1:1 Parity: Barrel Curvature + 960-Line Scanlines + RGB Aperture Grille + Glass Sheen!)
+                    float pInt   = uIntensity;
+                    float pScan  = uStyleParams.y;
+                    float pCurve = uStyleParams.z;
+                    float pGlow  = uStyleParams.w;
                     vec2 dc = vUv - 0.5;
-                    float curveAmt = (0.14 + uStyleParams.z * 0.34) * uIntensity;
+                    float curveAmt = (0.04 + pCurve * 0.34) * pInt;
                     vec2 curved = vUv + dc * dot(dc, dc) * curveAmt;
-                    if (curved.x < 0.012 || curved.x > 0.988 || curved.y < 0.012 || curved.y > 0.988) {
-                        outC = vec3(0.015, 0.020, 0.032);
+                    if (curved.x < 0.010 || curved.x > 0.990 || curved.y < 0.010 || curved.y > 0.990) {
+                        outC = mix(orig, vec3(0.016, 0.020, 0.028), pInt);
                     } else {
-                        // Subtle CRT electron-beam R/B convergence offset at edges
-                        float conv = dot(dc, dc) * 0.008 * uIntensity;
-                        float rC = texture2D(uTexOrig, clamp(curved + vec2(conv, 0.0), 0.0, 1.0)).r;
+                        float conv = dot(dc, dc) * 0.007 * pInt;
+                        vec2 rDir = normalize(dc + vec2(1e-4, 0.0)) * conv;
+                        float rC = texture2D(uTexOrig, clamp(curved + rDir, 0.0, 1.0)).r;
                         float gC = texture2D(uTexOrig, curved).g;
-                        float bC = texture2D(uTexOrig, clamp(curved - vec2(conv, 0.0), 0.0, 1.0)).b;
+                        float bC = texture2D(uTexOrig, clamp(curved - rDir, 0.0, 1.0)).b;
                         vec3 c = vec3(rC, gC, bC);
-                        // Bold resolution-independent horizontal CRT scanlines (~165 lines across height -> razor-crisp on gallery photos!)
-                        float scanDepth = (0.18 + uStyleParams.y * 0.42) * uIntensity;
-                        float scan = 1.0 - scanDepth * (0.5 + 0.5 * sin(curved.y * 1040.0));
-                        // Visible vertical RGB Trinitron phosphor triad stripes (~175 triads across width!)
-                        float triadX = curved.x * 1100.0;
-                        float rMask = 0.72 + 0.42 * (0.5 + 0.5 * sin(triadX));
-                        float gMask = 0.72 + 0.42 * (0.5 + 0.5 * sin(triadX + 2.0944));
-                        float bMask = 0.72 + 0.42 * (0.5 + 0.5 * sin(triadX + 4.1888));
-                        vec3 phosphorMask = mix(vec3(1.0), vec3(rMask, gMask, bMask), (0.38 + uStyleParams.w * 0.52) * uIntensity);
-                        // Cathode glass vignette + subtle cyan-green phosphor lift
-                        float vig = clamp(1.08 - dot(dc, dc) * 2.15, 0.14, 1.0);
-                        vec3 glowBoost = c * vec3(1.02, 1.0 + uStyleParams.w * 0.14 * uIntensity, 1.04) * (1.06 + uStyleParams.w * 0.16 * uIntensity);
-                        vec3 tube = glowBoost * phosphorMask * scan * mix(1.0, vig, 0.90 * uIntensity);
-                        // Rounded TV glass tube inner bezel shadow
-                        vec2 q = abs(curved - 0.5) - vec2(0.44, 0.44);
-                        float bezel = 1.0 - smoothstep(0.0, 0.045, length(max(q, 0.0)) - 0.025) * uIntensity;
-                        outC = clamp(tube * bezel, 0.0, 1.0);
+                        float scanDepth = (0.12 + pScan * 0.44) * pInt;
+                        float scan = 1.0 - scanDepth * (0.5 + 0.5 * sin(curved.y * 960.0));
+                        float triadX = curved.x * 1020.0;
+                        vec3 triad = vec3(
+                            0.74 + 0.42 * (0.5 + 0.5 * sin(triadX)),
+                            0.74 + 0.42 * (0.5 + 0.5 * sin(triadX + 2.0944)),
+                            0.74 + 0.42 * (0.5 + 0.5 * sin(triadX + 4.1888))
+                        );
+                        vec3 phosphorMask = mix(vec3(1.0), triad, (0.26 + pGlow * 0.54) * pInt);
+                        float vig = clamp(1.06 - dot(dc, dc) * 1.85, 0.24, 1.0);
+                        vec3 glowBoost = c * vec3(1.02, 1.0 + pGlow * 0.12 * pInt, 1.04) * (1.08 + pGlow * 0.24 * pInt);
+                        // Subtle curved glass dome reflection on upper-left CRT glass
+                        float glassRefl = exp(-length((curved - vec2(0.26, 0.20)) * vec2(1.6, 2.2)) * 3.4) * 0.055 * pInt;
+                        vec3 tube = glowBoost * phosphorMask * scan * mix(1.0, vig, 0.82 * pInt) + vec3(glassRefl);
+                        vec2 q = abs(curved - 0.5) - vec2(0.455, 0.455);
+                        float bezel = 1.0 - smoothstep(0.0, 0.036, length(max(q, 0.0)) - 0.022) * pInt;
+                        outC = mix(orig, clamp(tube * bezel, 0.0, 1.0), pInt);
                     }
                 } else if (uOptMode == 12) {
                     // MASTER 100MM f/2.8 MACRO LENS OPTICS
@@ -2142,17 +2156,37 @@ class ProGpuPhotoRenderer(private val context: Context) {
                     float mVig = 1.0 - smoothstep(0.42, 0.92, d) * 0.16 * uIntensity;
                     outC = clamp(macroCol * mVig, 0.0, 1.0);
                 } else if (uOptMode == 13) {
-                    // Instant Analog Film Leak (honors INTENSE p0, LEAK p1, AMBER<->ROSE p2, FRAME p3)
-                    float edgeBurn = exp(-length((vUv - vec2(0.06, 0.38)) * vec2(1.5, 0.9)) * (3.1 - uStyleParams.y * 1.5));
-                    float edgeBurn2 = exp(-length((vUv - vec2(0.95, 0.72)) * vec2(1.7, 1.1)) * (3.4 - uStyleParams.y * 1.4)) * 0.62;
-                    vec3 leakHue = mix(vec3(1.0, 0.52, 0.16), vec3(1.0, 0.34, 0.56), uStyleParams.z);
-                    vec3 leaked = 1.0 - (1.0 - orig) * (1.0 - clamp(leakHue * (edgeBurn + edgeBurn2) * uIntensity * (0.65 + uStyleParams.y * 0.55), 0.0, 0.92));
-                    if (uStyleParams.w > 0.12) {
-                        float bw = 0.028 * uStyleParams.w;
-                        float inBorder = step(vUv.x, bw) + step(1.0 - bw, vUv.x) + step(vUv.y, bw) + step(1.0 - bw, vUv.y);
-                        leaked = mix(leaked, vec3(0.97, 0.955, 0.915), clamp(inBorder, 0.0, 1.0) * min(0.92, uStyleParams.w * 1.1));
+                    // MASTER 35MM ANALOG FILM LIGHT LEAK & INSTANT BORDER (1:1 Static WYSIWYG Parity with Live Preview!)
+                    float pInt   = uIntensity;
+                    float pLeak  = uStyleParams.y;
+                    float pWarm  = uStyleParams.z;
+                    float pFrame = uStyleParams.w;
+                    // Subtle warm analog emulsion base
+                    vec3 c = mix(orig, clamp(orig * vec3(1.03, 1.00, 0.94) + vec3(0.015, 0.008, 0.002), 0.0, 1.0), 0.35 * pInt);
+                    // Multi-layered organic 35mm light-seal leak ribbons (hot core + wide fiery/rose plume)
+                    float w1 = 0.08 + pLeak * 0.22;
+                    float coreL  = exp(-pow((vUv.x - 0.03) / (w1 * 0.65), 2.0)) * exp(-pow((vUv.y - 0.42) / 0.52, 2.0));
+                    float plumeL = exp(-pow((vUv.x - 0.06) / (w1 * 1.45), 2.0)) * exp(-pow((vUv.y - 0.46) / 0.68, 2.0));
+                    float plumeR = exp(-length((vUv - vec2(0.96, 0.74)) * vec2(1.45, 0.95)) * (3.2 - pLeak * 1.35));
+                    vec3 coreCol  = mix(vec3(1.0, 0.84, 0.36), vec3(1.0, 0.66, 0.78), pWarm);
+                    vec3 plumeCol = mix(vec3(1.0, 0.36, 0.06), vec3(0.96, 0.14, 0.44), pWarm);
+                    float leakGain = (0.42 + pLeak * 0.78) * pInt;
+                    vec3 leakRgb = (coreCol * coreL * 0.68 + plumeCol * (plumeL * 0.62 + plumeR * 0.48)) * leakGain;
+                    c = 1.0 - (1.0 - c) * (1.0 - clamp(leakRgb, 0.0, 0.92));
+                    // Classic Instant-Print Cream Matte Frame with authentic slightly wider bottom chin (honors FRAME p3)
+                    if (pFrame > 0.06) {
+                        float fOn = smoothstep(0.06, 0.18, pFrame) * pInt;
+                        float bw = 0.016 + pFrame * 0.026;
+                        float botW = bw * 1.85;
+                        float inB = max(max(smoothstep(bw + 0.002, bw - 0.002, vUv.x), smoothstep(1.0 - bw - 0.002, 1.0 - bw + 0.002, vUv.x)),
+                                        max(smoothstep(bw + 0.002, bw - 0.002, vUv.y), smoothstep(1.0 - botW - 0.002, 1.0 - botW + 0.002, vUv.y)));
+                        float hair = smoothstep(0.003, 0.0, abs(vUv.x - bw)) + smoothstep(0.003, 0.0, abs(vUv.x - (1.0 - bw))) +
+                                     smoothstep(0.003, 0.0, abs(vUv.y - bw)) + smoothstep(0.003, 0.0, abs(vUv.y - (1.0 - botW)));
+                        vec3 paper = vec3(0.965, 0.952, 0.918) + (hash21(floor(vUv * 420.0)) - 0.5) * 0.018;
+                        c *= (1.0 - clamp(hair, 0.0, 1.0) * 0.18 * fOn);
+                        c = mix(c, paper, inB * fOn);
                     }
-                    outC = clamp(leaked, 0.0, 1.0);
+                    outC = clamp(c, 0.0, 1.0);
                 } else if (uOptMode == 14) {
                     // BEAUTY 1: STUDIO SKIN SOFT (Frequency-Separation Smooth + Neutral Even Tone + Translucent Soft Light + Eye/Lash Crisp)
                     float pSmooth = uStyleParams.x;

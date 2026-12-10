@@ -2369,7 +2369,11 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
 
         private const val FRAGMENT_SHADER_PART1 = """
             #extension GL_OES_EGL_image_external : require
+            #ifdef GL_FRAGMENT_PRECISION_HIGH
+            precision highp float;
+            #else
             precision mediump float;
+            #endif
             varying vec2 vTexCoord;
             varying vec2 vScreenUv;
             uniform samplerExternalOES sTexture;
@@ -2504,7 +2508,9 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
             }
 
             float paperHash(vec2 uv) {
-                return fract(sin(dot(uv, vec2(127.1, 311.7))) * 43758.5453);
+                vec3 p3 = fract(vec3(uv.xyx) * 0.1031);
+                p3 += dot(p3, p3.yzx + 33.33);
+                return fract((p3.x + p3.y) * p3.z);
             }
 
             vec2 nHash2(vec2 p) {
@@ -2954,70 +2960,132 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
 
         private const val FRAGMENT_SHADER_PART3 = """
                 } else if (uEffectMode == 21) {
-                    // VHS 90S: True R/B Horizontal Chroma Bleed + Crisp Scanlines + Rolling White Tracking Bars & Tape Snow (baked into Video!)
-                    float bleed = 0.004 + uStyleParams.y * 0.018;
-                    float trackY = fract(sUv.y + uTime * 0.24);
-                    float trackBand = exp(-pow((trackY - 0.5) / 0.028, 2.0)) * (0.28 + uStyleParams.z * 0.72);
-                    float bottomBand = exp(-pow((sUv.y - 0.95) / 0.016, 2.0)) * (0.32 + uStyleParams.z * 0.65);
-                    float jitter = (trackBand + bottomBand) * 0.018 * sin(sUv.y * 140.0 + uTime * 32.0);
-                    float rC = texture2D(sTexture, clamp(uv + vec2(-bleed + jitter, 0.0), 0.0, 1.0)).r;
-                    float bC = texture2D(sTexture, clamp(uv + vec2( bleed + jitter, 0.0), 0.0, 1.0)).b;
-                    float scan = 1.0 - 0.14 * (0.5 + 0.5 * sin(sUv.y * 560.0));
-                    float snowDash = step(0.75 - uStyleParams.z * 0.24, paperHash(floor(vec2(sUv.x * 48.0, sUv.y * 220.0)) + vec2(floor(uTime * 18.0), 3.1)));
-                    float snow = (trackBand * (0.35 + snowDash * 0.65) + bottomBand * (0.38 + snowDash * 0.75)) * 0.58;
-                    vec3 vhs = vec3(rC, color.g, bC) * scan + vec3(snow);
-                    float vLum = luma(vhs);
-                    color = clamp(mix(vhs, vec3(vLum * 1.02, vLum, vLum * 0.96) + 0.04, uStyleParams.w * 0.28), 0.0, 1.0);
+                    // MASTER 1990s ANALOG VHS CAMCORDER (Static WYSIWYG in Photo Mode / Rolling Tracking Bar in Video Mode — 1:1 with Saved Photo!)
+                    float pInt   = clamp(uEffectIntensity, 0.0, 1.0);
+                    float pBleed = uStyleParams.y;
+                    float pTrack = uStyleParams.z;
+                    float pSoft  = uStyleParams.w;
+                    float isVid  = uVideoFlags.x;
+                    float rTime  = (isVid > 0.5) ? mod(uTime, 600.0) : 0.0;
+                    float tStep  = floor(rTime * 15.0);
+                    float bleedAmt = (0.004 + pBleed * 0.017) * pInt;
+                    float trackOn = smoothstep(0.03, 0.15, pTrack);
+                    float trackCenter = (isVid > 0.5) ? fract(0.78 + rTime * 0.22) : 0.78;
+                    float trackBand1 = exp(-pow((sUv.y - trackCenter) / 0.024, 2.0)) * (0.24 + pTrack * 0.76) * trackOn;
+                    float trackBand2 = exp(-pow((sUv.y - 0.962) / 0.016, 2.0)) * (0.34 + pTrack * 0.66) * trackOn;
+                    float lineRow = floor(sUv.y * 220.0);
+                    float rowRand = paperHash(vec2(lineRow, 17.3 + tStep * 0.7));
+                    float tearWave = (rowRand - 0.5) * (0.002 + (trackBand1 + trackBand2) * 0.024) * pInt;
+                    vec2 u = clamp(uv + vec2(tearWave, 0.0), 0.0, 1.0);
+                    float rShift = texture2D(sTexture, clamp(u + vec2(-bleedAmt, 0.0), 0.0, 1.0)).r;
+                    float gBase  = texture2D(sTexture, u).g;
+                    float bShift = texture2D(sTexture, clamp(u + vec2( bleedAmt, 0.0), 0.0, 1.0)).b;
+                    vec3 chromaRgb = applyColorGrade(vec3(rShift, gBase, bShift), u);
+                    float softSpan = max(bleedAmt * 0.62, 0.0035 * pSoft);
+                    vec3 softTap = applyColorGrade(
+                        (texture2D(sTexture, clamp(u - vec2(softSpan, 0.0), 0.0, 1.0)).rgb +
+                         texture2D(sTexture, clamp(u + vec2(softSpan, 0.0), 0.0, 1.0)).rgb) * 0.5, u);
+                    vec3 vhs = mix(chromaRgb, mix(chromaRgb, softTap, 0.58) * vec3(1.03, 0.99, 1.04) + vec3(0.022, 0.018, 0.028), pSoft * 0.68);
+                    float scan = 1.0 - 0.13 * (0.5 + 0.5 * sin(sUv.y * 620.0));
+                    float snowDash = step(0.74 - pTrack * 0.24, paperHash(floor(vec2(sUv.x * 48.0, sUv.y * 220.0)) + vec2(13.7 + tStep * 3.1, 5.1)));
+                    float snowStr = (trackBand1 * (0.32 + snowDash * 0.68) + trackBand2 * (0.38 + snowDash * 0.80)) * 0.56;
+                    float tapeNoise = (paperHash(floor(sUv * vec2(300.0, 240.0)) + vec2(9.1 + tStep * 2.3, 21.7)) - 0.5) * 0.065;
+                    color = clamp(vhs * scan + vec3(snowStr + tapeNoise), 0.0, 1.0);
                 } else if (uEffectMode == 22) {
-                    // CRT TV: Bold Horizontal Scanlines + RGB Trinitron Phosphor Aperture Grille + Curved Glass Bezel (baked into Video!)
-                    vec2 cUv = sUv - 0.5;
-                    float curve = 0.12 + uStyleParams.z * 0.30;
-                    vec2 sWarped = sUv + cUv * dot(cUv, cUv) * curve;
-                    vec2 uvWarped = clamp(uv + (uv - 0.5) * dot(cUv, cUv) * curve, 0.0, 1.0);
-                    if (sWarped.x < 0.012 || sWarped.x > 0.988 || sWarped.y < 0.012 || sWarped.y > 0.988) {
-                        color = vec3(0.015, 0.020, 0.032);
+                    // MASTER RETRO TRINITRON CRT TV (1:1 Parity: Barrel Curvature + 960-Line Scanlines + RGB Aperture Grille + Glass Sheen!)
+                    float pInt   = clamp(uEffectIntensity, 0.0, 1.0);
+                    float pScan  = uStyleParams.y;
+                    float pCurve = uStyleParams.z;
+                    float pGlow  = uStyleParams.w;
+                    float isVid  = uVideoFlags.x;
+                    float rTime  = (isVid > 0.5) ? mod(uTime, 600.0) : 0.0;
+                    vec2 dc = sUv - 0.5;
+                    float curveAmt = (0.04 + pCurve * 0.34) * pInt;
+                    vec2 sWarped = sUv + dc * dot(dc, dc) * curveAmt;
+                    vec2 uvWarped = clamp(uv + (uv - 0.5) * dot(dc, dc) * curveAmt, 0.0, 1.0);
+                    if (sWarped.x < 0.010 || sWarped.x > 0.990 || sWarped.y < 0.010 || sWarped.y > 0.990) {
+                        color = vec3(0.016, 0.020, 0.028);
                     } else {
-                        vec3 crtCol = texture2D(sTexture, uvWarped).rgb;
-                        float scanDepth = 0.16 + uStyleParams.y * 0.38;
-                        float scan = 1.0 - scanDepth * (0.5 + 0.5 * sin(sWarped.y * 920.0));
-                        float triadX = sWarped.x * 980.0;
-                        vec3 pMask = mix(vec3(1.0), vec3(0.74 + 0.40 * (0.5 + 0.5 * sin(triadX)), 0.74 + 0.40 * (0.5 + 0.5 * sin(triadX + 2.0944)), 0.74 + 0.40 * (0.5 + 0.5 * sin(triadX + 4.1888))), 0.35 + uStyleParams.w * 0.48);
-                        float vig = clamp(1.08 - dot(cUv, cUv) * 2.05, 0.15, 1.0);
-                        vec2 q = abs(sWarped - 0.5) - vec2(0.44, 0.44);
-                        float bezel = 1.0 - smoothstep(0.0, 0.042, length(max(q, 0.0)) - 0.024);
-                        color = clamp(crtCol * vec3(1.02, 1.0 + uStyleParams.w * 0.14, 1.04) * (1.05 + uStyleParams.w * 0.14) * pMask * scan * vig * bezel, 0.0, 1.0);
+                        float conv = dot(dc, dc) * 0.007 * pInt;
+                        vec2 rDir = normalize((uv - 0.5) + vec2(1e-4, 0.0)) * conv;
+                        float rC = texture2D(sTexture, clamp(uvWarped + rDir, 0.0, 1.0)).r;
+                        float gC = texture2D(sTexture, uvWarped).g;
+                        float bC = texture2D(sTexture, clamp(uvWarped - rDir, 0.0, 1.0)).b;
+                        vec3 c = applyColorGrade(vec3(rC, gC, bC), uvWarped);
+                        float scanDepth = (0.12 + pScan * 0.44) * pInt;
+                        float scan = 1.0 - scanDepth * (0.5 + 0.5 * sin(sWarped.y * 960.0));
+                        float triadX = sWarped.x * 1020.0;
+                        vec3 triad = vec3(
+                            0.74 + 0.42 * (0.5 + 0.5 * sin(triadX)),
+                            0.74 + 0.42 * (0.5 + 0.5 * sin(triadX + 2.0944)),
+                            0.74 + 0.42 * (0.5 + 0.5 * sin(triadX + 4.1888))
+                        );
+                        vec3 phosphorMask = mix(vec3(1.0), triad, (0.26 + pGlow * 0.54) * pInt);
+                        float vig = clamp(1.06 - dot(dc, dc) * 1.85, 0.24, 1.0);
+                        float refreshWave = (isVid > 0.5) ? (1.0 + 0.025 * sin(sWarped.y * 12.0 - rTime * 22.0)) : 1.0;
+                        vec3 glowBoost = c * vec3(1.02, 1.0 + pGlow * 0.12 * pInt, 1.04) * (1.08 + pGlow * 0.24 * pInt) * refreshWave;
+                        float glassRefl = exp(-length((sWarped - vec2(0.26, 0.20)) * vec2(1.6, 2.2)) * 3.4) * 0.055 * pInt;
+                        vec3 tube = glowBoost * phosphorMask * scan * mix(1.0, vig, 0.82 * pInt) + vec3(glassRefl);
+                        vec2 q = abs(sWarped - 0.5) - vec2(0.455, 0.455);
+                        float bezel = 1.0 - smoothstep(0.0, 0.036, length(max(q, 0.0)) - 0.022) * pInt;
+                        color = clamp(tube * bezel, 0.0, 1.0);
                     }
                 } else if (uEffectMode == 23) {
-                    // SUPER 8MM: Moody Kodachrome + Scrolling Left Black Sprocket Strip + Floating Dust + Vertical Scratch (baked into Video!)
-                    float flick = 1.0 + sin(uTime * 19.0) * 0.035 * uStyleParams.w + (paperHash(vec2(floor(uTime * 18.0), 3.7)) - 0.5) * 0.06 * uStyleParams.w;
+                    // MASTER SUPER 8MM KODACHROME FILM (Overflow-Proof! Static WYSIWYG in Photo Mode / Live 18fps Projector in Video Mode!)
+                    float pGate = uStyleParams.y;
+                    float pDust = uStyleParams.z;
+                    float pExp  = uStyleParams.w;
+                    float isVid = uVideoFlags.x;
+                    float rTime = (isVid > 0.5) ? mod(uTime, 600.0) : 0.0;
+                    float fStep = floor(rTime * 18.0);
+                    float flick = (isVid > 0.5)
+                        ? (1.0 + sin(rTime * 19.0) * 0.028 * pExp + (paperHash(vec2(fStep, 3.7)) - 0.5) * 0.045 * pExp)
+                        : 1.0;
                     float l8 = luma(color);
-                    vec3 c8 = mix(vec3(l8), color, 0.74);
-                    c8 = clamp((c8 - 0.48) * 1.26 + 0.44, 0.0, 1.0);
-                    vec3 warm8 = clamp(c8 * vec3(1.08, 0.98, 0.78) * mix(0.84, 0.98, uStyleParams.w) * flick + vec3(0.020, 0.010, -0.014), 0.0, 1.0);
-                    float leak8 = exp(-length((sUv - vec2(0.94, 0.14)) * vec2(1.45, 1.05)) * 2.9) * 0.34;
-                    warm8 = clamp(warm8 + vec3(1.0, 0.46, 0.14) * leak8, 0.0, 1.0);
-                    vec2 vd8 = (sUv - 0.5) * 1.48;
-                    warm8 *= clamp(1.0 - dot(vd8, vd8) * 0.60, 0.24, 1.0);
-                    vec2 dGrid = sUv * vec2(32.0, 44.0);
-                    float dRand = paperHash(floor(dGrid) + vec2(floor(uTime * 14.0), 5.3));
-                    float dust = step(0.965 - uStyleParams.z * 0.045, dRand) * (1.0 - smoothstep(0.04, 0.18, length(fract(dGrid) - 0.5))) * (0.45 + uStyleParams.z * 0.55);
-                    float scratchX = abs(fract(sUv.x * 7.0 + floor(uTime * 10.0) * 0.37) - 0.5);
-                    float scratch = (1.0 - smoothstep(0.0, 0.008, scratchX)) * uStyleParams.z * 0.28;
-                    warm8 = clamp(warm8 + vec3(0.98, 0.93, 0.82) * (dust * 0.65 + scratch), 0.0, 1.0);
-                    float gateOn = smoothstep(0.05, 0.25, uStyleParams.y);
-                    float railW = 0.058 * (0.65 + uStyleParams.y * 0.45);
-                    if (gateOn > 0.01 && sUv.x < railW) {
-                        float spY = fract(sUv.y * 9.0 + uTime * 1.15);
-                        float inSpX = step(railW * 0.22, sUv.x) * step(sUv.x, railW * 0.78);
-                        float inSpY = step(0.32, spY) * step(spY, 0.68);
-                        vec3 stripCol = mix(vec3(0.025, 0.025, 0.032), vec3(0.95, 0.92, 0.84), inSpX * inSpY * 0.90);
-                        warm8 = mix(warm8, stripCol, gateOn);
-                    } else if (gateOn > 0.01 && sUv.x > 1.0 - railW * 0.32) {
-                        warm8 = mix(warm8, vec3(0.025, 0.025, 0.032), gateOn);
+                    vec3 c = mix(vec3(l8), color, 0.84);
+                    c = clamp((c - 0.46) * 1.18 + 0.48, 0.0, 1.0);
+                    float expGain = mix(0.86, 1.12, pExp) * flick;
+                    c = clamp(c * vec3(1.07, 1.00, 0.84) * expGain + vec3(0.024, 0.015, -0.008), 0.0, 1.0);
+                    float leak8 = exp(-length((sUv - vec2(0.95, 0.12)) * vec2(1.50, 1.05)) * 3.1) * 0.28;
+                    c = 1.0 - (1.0 - c) * (1.0 - clamp(vec3(1.0, 0.48, 0.14) * leak8, 0.0, 0.55));
+                    vec2 vd8 = (sUv - 0.5) * 1.38;
+                    c *= clamp(1.0 - dot(vd8, vd8) * 0.48, 0.42, 1.0);
+                    float gMask = 0.35 + 0.85 * (4.0 * l8 * (1.0 - l8));
+                    float gr = (paperHash(floor(sUv * vec2(280.0, 380.0)) + vec2(11.3 + fStep * 1.7, 7.1)) - 0.5) * (0.065 + pDust * 0.11) * gMask;
+                    vec2 dGrid = sUv * vec2(44.0, 62.0);
+                    vec2 dCell = floor(dGrid);
+                    vec2 dF = fract(dGrid);
+                    float dR1 = paperHash(dCell + vec2(3.7 + fStep * 2.1, 9.1));
+                    float dR2 = paperHash(dCell + vec2(19.4, 5.3 + fStep * 1.3));
+                    vec2 dPos = vec2(0.24 + dR1 * 0.52, 0.24 + dR2 * 0.52);
+                    float dRad = 0.028 + dR2 * 0.042;
+                    float dustLight = step(0.982 - pDust * 0.030, dR1) * smoothstep(dRad, dRad * 0.2, length(dF - dPos)) * (0.35 + pDust * 0.55);
+                    float dustDark  = step(0.986 - pDust * 0.022, dR2) * smoothstep(dRad * 0.85, dRad * 0.15, length(dF - dPos)) * (0.28 + pDust * 0.40);
+                    float scrOff1 = (isVid > 0.5) ? (paperHash(vec2(fStep, 1.9)) - 0.5) * 0.12 : 0.0;
+                    float scrOff2 = (isVid > 0.5) ? (paperHash(vec2(fStep, 6.4)) - 0.5) * 0.10 : 0.0;
+                    float scr1 = (1.0 - smoothstep(0.0, 0.0018, abs(sUv.x - (0.29 + scrOff1)))) * smoothstep(0.12, 0.45, paperHash(vec2(floor(sUv.y * 14.0), 4.2 + fStep * 0.5))) * pDust * 0.26;
+                    float scr2 = (1.0 - smoothstep(0.0, 0.0014, abs(sUv.x - (0.74 + scrOff2)))) * smoothstep(0.28, 0.62, paperHash(vec2(floor(sUv.y * 11.0), 8.9 + fStep * 0.3))) * pDust * 0.18;
+                    c = clamp(c + vec3(gr) + vec3(0.98, 0.94, 0.84) * (dustLight * 0.55 + scr1) - vec3(dustDark * 0.35 + scr2 * 0.55), 0.0, 1.0);
+                    float gateOn = smoothstep(0.04, 0.22, pGate);
+                    float railW = 0.056 * (0.68 + pGate * 0.42);
+                    if (gateOn > 0.01) {
+                        if (sUv.x < railW) {
+                            vec3 railCol = vec3(0.022, 0.022, 0.028);
+                            float spY = fract(sUv.y * 5.5 + 0.22 + rTime * 1.40);
+                            vec2 spD = abs(vec2((sUv.x - railW * 0.50) / max(railW * 0.29, 0.001), (spY - 0.5) / 0.20)) - vec2(0.70, 0.72);
+                            float hole = 1.0 - smoothstep(0.0, 0.16, length(max(spD, 0.0)) - 0.18);
+                            vec3 stripCol = mix(railCol, vec3(0.95, 0.92, 0.84), hole * 0.92);
+                            c = mix(c, stripCol, gateOn);
+                        } else if (sUv.x > 1.0 - railW * 0.26) {
+                            c = mix(c, vec3(0.022, 0.022, 0.028), gateOn);
+                        } else {
+                            float innerX = (sUv.x - railW) / max(1.0 - railW * 1.26, 0.5);
+                            vec2 q = abs(vec2(innerX, sUv.y) - 0.5) - vec2(0.455, 0.462);
+                            float gMask8 = 1.0 - smoothstep(0.0, 0.012, length(max(q, 0.0)) - 0.036);
+                            c = mix(c, c * gMask8, gateOn);
+                        }
                     }
-                    vec2 gateD = abs(sUv - 0.5) * 2.0;
-                    float gateEdge = smoothstep(1.0 - uStyleParams.y * 0.10, 1.0, max(gateD.x, gateD.y));
-                    color = warm8 * (1.0 - gateEdge * 0.86 * gateOn);
+                    color = clamp(c, 0.0, 1.0);
                 } else if (uEffectMode == 24) {
                     float focusR = 0.12 + uStyleParams.y * 0.30;
                     float feather = 0.14 + uStyleParams.z * 0.36;
@@ -3185,16 +3253,36 @@ class OpenGLSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
                     float smL = luma(color);
                     color = clamp(mix(vec3(smL), color, 1.18), 0.0, 1.0);
                 } else if (uEffectMode == 38) {
-                    // Instant Film Light Leak: warm animated edge burn + subtle vintage matte frame
-                    float pulse = 0.88 + 0.12 * sin(uTime * 1.4);
-                    float edgeL = exp(-sUv.x * (3.2 - uStyleParams.y * 1.4)) * pulse;
-                    float edgeR = exp(-(1.0 - sUv.x) * 5.4) * (0.65 + 0.35 * cos(uTime * 0.9));
-                    vec3 leakHue = mix(vec3(1.0, 0.42, 0.08), vec3(1.0, 0.20, 0.46), uStyleParams.z);
-                    vec3 leak = leakHue * (edgeL * 0.68 + edgeR * 0.34) * (0.45 + uStyleParams.y * 0.65);
-                    color = 1.0 - (1.0 - color) * (1.0 - clamp(leak, 0.0, 0.82));
-                    vec2 frameD = abs(sUv - 0.5) * 2.0;
-                    float border = smoothstep(0.955 - uStyleParams.w * 0.04, 0.985, max(frameD.x, frameD.y));
-                    color = mix(color, vec3(0.96, 0.94, 0.90), border * uStyleParams.w * 0.72);
+                    // MASTER 35MM ANALOG FILM LIGHT LEAK & INSTANT BORDER (Static WYSIWYG in Photo Mode / Gentle Drift in Video Mode!)
+                    float pLeak  = uStyleParams.y;
+                    float pWarm  = uStyleParams.z;
+                    float pFrame = uStyleParams.w;
+                    float isVid  = uVideoFlags.x;
+                    float rTime  = (isVid > 0.5) ? mod(uTime, 600.0) : 0.0;
+                    float drift  = (isVid > 0.5) ? sin(rTime * 1.1) * 0.035 : 0.0;
+                    vec3 c = mix(color, clamp(color * vec3(1.03, 1.00, 0.94) + vec3(0.015, 0.008, 0.002), 0.0, 1.0), 0.35);
+                    float w1 = 0.08 + pLeak * 0.22;
+                    float coreL  = exp(-pow((sUv.x - (0.03 + drift)) / (w1 * 0.65), 2.0)) * exp(-pow((sUv.y - 0.42) / 0.52, 2.0));
+                    float plumeL = exp(-pow((sUv.x - (0.06 + drift)) / (w1 * 1.45), 2.0)) * exp(-pow((sUv.y - 0.46) / 0.68, 2.0));
+                    float plumeR = exp(-length((sUv - vec2(0.96 - drift, 0.74)) * vec2(1.45, 0.95)) * (3.2 - pLeak * 1.35));
+                    vec3 coreCol  = mix(vec3(1.0, 0.84, 0.36), vec3(1.0, 0.66, 0.78), pWarm);
+                    vec3 plumeCol = mix(vec3(1.0, 0.36, 0.06), vec3(0.96, 0.14, 0.44), pWarm);
+                    float leakGain = 0.42 + pLeak * 0.78;
+                    vec3 leakRgb = (coreCol * coreL * 0.68 + plumeCol * (plumeL * 0.62 + plumeR * 0.48)) * leakGain;
+                    c = 1.0 - (1.0 - c) * (1.0 - clamp(leakRgb, 0.0, 0.92));
+                    if (pFrame > 0.06) {
+                        float fOn = smoothstep(0.06, 0.18, pFrame);
+                        float bw = 0.016 + pFrame * 0.026;
+                        float botW = bw * 1.85;
+                        float inB = max(max(smoothstep(bw + 0.002, bw - 0.002, sUv.x), smoothstep(1.0 - bw - 0.002, 1.0 - bw + 0.002, sUv.x)),
+                                        max(smoothstep(bw + 0.002, bw - 0.002, sUv.y), smoothstep(1.0 - botW - 0.002, 1.0 - botW + 0.002, sUv.y)));
+                        float hair = smoothstep(0.003, 0.0, abs(sUv.x - bw)) + smoothstep(0.003, 0.0, abs(sUv.x - (1.0 - bw))) +
+                                     smoothstep(0.003, 0.0, abs(sUv.y - bw)) + smoothstep(0.003, 0.0, abs(sUv.y - (1.0 - botW)));
+                        vec3 paper = vec3(0.965, 0.952, 0.918) + (paperHash(floor(sUv * 420.0)) - 0.5) * 0.018;
+                        c *= (1.0 - clamp(hair, 0.0, 1.0) * 0.18 * fOn);
+                        c = mix(c, paper, inB * fOn);
+                    }
+                    color = clamp(c, 0.0, 1.0);
                 }
                 color = mix(baseEffectColor, color, clamp(uEffectIntensity, 0.0, 1.0));
                 }
